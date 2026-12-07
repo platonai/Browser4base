@@ -136,6 +136,14 @@
             </modules>
         </profile>
 
+        <!-- GraalVM native image smoke tests -->
+        <profile>
+            <id>native-image</id>
+            <modules>
+                <module>pulsar-tests/pulsar-native-tests</module>
+            </modules>
+        </profile>
+
         <!-- Deployment profile -->
         <profile>
             <id>deploy</id>

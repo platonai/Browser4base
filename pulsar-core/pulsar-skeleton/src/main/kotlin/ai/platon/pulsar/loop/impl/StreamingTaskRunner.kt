@@ -43,8 +43,6 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import kotlin.random.Random
-import kotlin.reflect.full.memberProperties
-import kotlin.reflect.jvm.isAccessible
 import kotlin.time.Duration.Companion.milliseconds
 
 private class StreamingCrawlerMetrics {
@@ -311,16 +309,6 @@ open class StreamingTaskRunner(
      * */
     open suspend fun run(scope: CoroutineScope) {
         startTaskLoop(scope)
-    }
-
-    override fun report() {
-        val sb = StringBuilder()
-
-        StreamingTaskRunner::class.memberProperties.filter { it.isAccessible }.forEach {
-            sb.append(it.name).append(": ").append(it.get(this)).append("\n")
-        }
-
-        logger.info(sb.toString())
     }
 
     /**

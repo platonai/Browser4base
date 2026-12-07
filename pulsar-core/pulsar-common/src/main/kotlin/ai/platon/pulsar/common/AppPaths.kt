@@ -17,32 +17,6 @@ import java.time.ZoneId
 import kotlin.io.path.exists
 import kotlin.io.path.getLastModifiedTime
 import kotlin.io.path.isDirectory
-import kotlin.reflect.KClass
-
-@Retention(AnnotationRetention.RUNTIME)
-@Target(AnnotationTarget.FIELD)
-annotation class RequiredFile
-
-@Retention(AnnotationRetention.RUNTIME)
-@Target(AnnotationTarget.FIELD)
-annotation class RequiredDirectory
-
-fun createRequiredResources(target: KClass<out Any>) {
-    val targetInstance = target.objectInstance ?: return
-
-    target.java.declaredFields
-        .filter { it.annotations.any { it is RequiredDirectory } }
-        .mapNotNull { it.isAccessible = true; it.get(targetInstance) as? Path }
-        .forEach { it.takeUnless { Files.exists(it) }?.let { Files.createDirectories(it) } }
-
-    target.java.declaredFields
-        .filter { it.annotations.any { it is RequiredFile } }
-        .mapNotNull { it.isAccessible = true; it.get(targetInstance) as? Path }
-        .forEach {
-            it.parent.takeUnless { Files.exists(it) }?.let { Files.createDirectories(it) }
-            it.takeUnless { Files.exists(it) }?.let { Files.createFile(it) }
-        }
-}
 
 /**
  * Created by Vincent on 18-3-23.
@@ -71,97 +45,66 @@ object AppPaths {
     val SYSTEM_DEFAULT_BROWSER_CONTEXT_DIR_PLACEHOLDER: Path = SYSTEM_DEFAULT_BROWSER_DATA_DIR_PLACEHOLDER
 
     // Directory for symbolic links, this path should be as short as possible
-    @RequiredDirectory
     val SYS_TMP_LINKS_DIR: Path = SYS_TMP_DIR.resolve("ln")
 
-    @RequiredDirectory
     val DATA_DIR: Path = AppContext.APP_DATA_DIR
 
-    @RequiredDirectory
     val CONFIG_DIR: Path = AppContext.APP_DATA_DIR.resolve("config")
 
-    @RequiredDirectory
     val CONFIG_AVAILABLE_DIR: Path = CONFIG_DIR.resolve("conf-available")
 
-    @RequiredDirectory
     val CONFIG_ENABLED_DIR: Path = CONFIG_DIR.resolve("conf-enabled")
 
-    @RequiredDirectory
     val BROWSER_DATA_DIR: Path = DATA_DIR.resolve("browser")
 
-    @RequiredDirectory
     val CHROME_DATA_DIR_PROTOTYPE: Path = BROWSER_DATA_DIR.resolve("chrome/prototype/google-chrome")
 
-    @RequiredDirectory
     val CONTEXT_DEFAULT_DIR: Path = BROWSER_DATA_DIR.resolve("chrome/default")
 
-    @RequiredDirectory
     val LOCAL_DATA_DIR: Path = DATA_DIR.resolve("data")
 
-    @RequiredDirectory
     val LOCAL_STORAGE_DIR = LOCAL_DATA_DIR.resolve("store")
 
-    @RequiredDirectory
     val LOCAL_TEST_DATA_DIR = LOCAL_DATA_DIR.resolve("test")
 
-    @RequiredDirectory
     val LOCAL_TEST_WEB_PAGE_DIR = LOCAL_TEST_DATA_DIR.resolve("web")
 
-    @RequiredDirectory
     val TMP_DIR = AppContext.APP_TMP_DIR
 
-    @RequiredDirectory
     val PROC_TMP_DIR = AppContext.APP_PROC_TMP_DIR
 
-    @RequiredDirectory
     val PROC_TMP_TMP_DIR = PROC_TMP_DIR.resolve("tmp")
 
-    @RequiredDirectory
     val CACHE_DIR = PROC_TMP_DIR.resolve("cache")
 
-    @RequiredDirectory
     val WEB_CACHE_DIR = CACHE_DIR.resolve("web")
 
-    @RequiredDirectory
     val DOC_EXPORT_DIR = WEB_CACHE_DIR.resolve("export")
 
-    @RequiredDirectory
     val WEB_SCREENSHOT_DIR = WEB_CACHE_DIR.resolve("screenshot")
 
-    @RequiredDirectory
     val FILE_CACHE_DIR = CACHE_DIR.resolve("files")
 
-    @RequiredDirectory
     val PROMPT_CACHE_DIR = CACHE_DIR.resolve("prompts")
 
-    @RequiredDirectory
     val REPORT_DIR = PROC_TMP_DIR.resolve("report")
 
-    @RequiredDirectory
     val METRICS_DIR = REPORT_DIR.resolve("metrics")
 
-    @RequiredDirectory
     val SCRIPT_DIR = PROC_TMP_DIR.resolve("scripts")
 
-    @RequiredDirectory
     val TEST_DIR = PROC_TMP_DIR.resolve("test")
 
-    @RequiredDirectory
     val CONTEXT_BASE_DIR = PROC_TMP_DIR.resolve("context")
 
-    @RequiredDirectory
     val CONTEXT_GROUP_BASE_DIR = CONTEXT_BASE_DIR.resolve("groups")
 
-    @RequiredDirectory
     val CONTEXT_DEFAULT_GROUP_DIR = CONTEXT_GROUP_BASE_DIR.resolve("default")
 
-    @RequiredDirectory
     val CONTEXT_TMP_DIR = CONTEXT_BASE_DIR.resolve("tmp")
 
-    @RequiredDirectory
     val CONTEXT_TMP_GROUP_BASE_DIR = CONTEXT_TMP_DIR.resolve("groups")
 
-    @RequiredDirectory
     val CONTEXT_TMP_DEFAULT_GROUP_DIR = CONTEXT_TMP_GROUP_BASE_DIR.resolve("default")
 
     /**
@@ -176,16 +119,12 @@ object AppPaths {
     /**
      * Proxy directory
      * */
-    @RequiredDirectory
     val PROXY_BASE_DIR = DATA_DIR.resolve("proxy")
 
-    @RequiredDirectory
     val PROXY_ARCHIVE_DIR = PROXY_BASE_DIR.resolve("proxies-archived")
 
-    @RequiredFile
     val PATH_LOCAL_COMMAND = TMP_DIR.resolve("pulsar-commands")
 
-    @RequiredFile
     val PATH_UNREACHABLE_HOSTS = REPORT_DIR.resolve("unreachable-hosts.txt")
 
     private val tmpDirStr get() = TMP_DIR.toString()
@@ -198,9 +137,56 @@ object AppPaths {
             return
         }
 
-        // Known issue: failed to call AppPaths.createRequiredResources(AppPaths::class) in init block
-        // when building spring-boot native image, so move createRequiredResources out of AppPaths
-        createRequiredResources(AppPaths::class)
+        // Keep this list explicit so that startup does not require reflection in a native image.
+        val requiredDirectories = listOf(
+            SYS_TMP_LINKS_DIR,
+            DATA_DIR,
+            CONFIG_DIR,
+            CONFIG_AVAILABLE_DIR,
+            CONFIG_ENABLED_DIR,
+            BROWSER_DATA_DIR,
+            CHROME_DATA_DIR_PROTOTYPE,
+            CONTEXT_DEFAULT_DIR,
+            LOCAL_DATA_DIR,
+            LOCAL_STORAGE_DIR,
+            LOCAL_TEST_DATA_DIR,
+            LOCAL_TEST_WEB_PAGE_DIR,
+            TMP_DIR,
+            PROC_TMP_DIR,
+            PROC_TMP_TMP_DIR,
+            CACHE_DIR,
+            WEB_CACHE_DIR,
+            DOC_EXPORT_DIR,
+            WEB_SCREENSHOT_DIR,
+            FILE_CACHE_DIR,
+            PROMPT_CACHE_DIR,
+            REPORT_DIR,
+            METRICS_DIR,
+            SCRIPT_DIR,
+            TEST_DIR,
+            CONTEXT_BASE_DIR,
+            CONTEXT_GROUP_BASE_DIR,
+            CONTEXT_DEFAULT_GROUP_DIR,
+            CONTEXT_TMP_DIR,
+            CONTEXT_TMP_GROUP_BASE_DIR,
+            CONTEXT_TMP_DEFAULT_GROUP_DIR,
+            PROXY_BASE_DIR,
+            PROXY_ARCHIVE_DIR,
+        )
+
+        val requiredFiles = listOf(
+            PATH_LOCAL_COMMAND,
+            PATH_UNREACHABLE_HOSTS,
+        )
+
+        requiredDirectories.forEach { Files.createDirectories(it) }
+        requiredFiles.forEach { path ->
+            path.parent?.let { Files.createDirectories(it) }
+            if (!Files.exists(path)) {
+                Files.createFile(path)
+            }
+        }
+
         initialized = true
     }
 

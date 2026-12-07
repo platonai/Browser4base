@@ -1,0 +1,269 @@
+[
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.Accessibility",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.Animation",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.ApplicationCache",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.Audits",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.BackgroundService",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.Browser",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.CSS",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.CacheStorage",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.Cast",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.Console",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.DOM",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.DOMDebugger",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.DOMSnapshot",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.DOMStorage",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.Database",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.Debugger",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.DeviceOrientation",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.Emulation",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.Fetch",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.HeadlessExperimental",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.HeapProfiler",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.IO",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.IndexedDB",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.Input",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.Inspector",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.LayerTree",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.Log",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.Media",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.Memory",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.Network",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.Overlay",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.Page",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.Performance",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.PerformanceTimeline",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.Profiler",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.Runtime",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.Schema",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.Security",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.ServiceWorker",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.Storage",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.SystemInfo",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.Target",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.Tethering",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.Tracing",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.WebAudio",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.commands.WebAuthn",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.support.annotations.EventName",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.support.annotations.ParamName",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.support.annotations.ReturnTypeParameter",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.support.annotations.Returns",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.support.types.EventHandler",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.events.page.DomContentEventFired",
+    "allDeclaredConstructors": true,
+    "allDeclaredFields": true,
+    "allDeclaredMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.types.page.AppManifest",
+    "allDeclaredConstructors": true,
+    "allDeclaredFields": true,
+    "allDeclaredMethods": true
+  }
+]
