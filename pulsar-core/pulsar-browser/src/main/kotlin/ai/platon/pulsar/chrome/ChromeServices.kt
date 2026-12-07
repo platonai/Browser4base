@@ -1,5 +1,6 @@
 package ai.platon.pulsar.chrome
 
+import ai.platon.pulsar.chrome.protocol.transport.ChromeDevToolsImpl
 import ai.platon.pulsar.chrome.util.ChromeIOException
 import ai.platon.pulsar.chrome.util.ChromeServiceException
 import ai.platon.cdt.kt.protocol.ChromeDevTools
@@ -121,6 +122,17 @@ interface ChromeDevToolsService : ChromeDevTools, AutoCloseable {
 suspend inline operator fun <reified T : Any> RemoteDevTools.invoke(
     method: String, params: Map<String, Any?>?, returnProperty: String? = null
 ): T? = invoke(method, params, T::class, returnProperty)
+
+/**
+ * Creates a [RemoteDevTools] over caller-provided transports, e.g. a custom CDP engine,
+ * an in-process loopback transport, or tests. The WebSocket implementation wires up the
+ * same connection object internally.
+ */
+fun createDevToolsService(
+    browserTransport: Transport,
+    targetTransport: Transport,
+    config: DevToolsConfig = DevToolsConfig()
+): RemoteDevTools = ChromeDevToolsImpl(browserTransport, targetTransport, config)
 
 // Compatibility
 typealias RemoteChrome = ChromeService

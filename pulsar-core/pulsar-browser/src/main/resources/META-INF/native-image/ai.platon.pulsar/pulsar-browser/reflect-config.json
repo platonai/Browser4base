@@ -261,9 +261,26 @@
     "allDeclaredMethods": true
   },
   {
+    "name": "ai.platon.pulsar.api.model.MethodInvocation",
+    "allDeclaredConstructors": true,
+    "allDeclaredFields": true,
+    "allDeclaredMethods": true
+  },
+  {
     "name": "ai.platon.cdt.kt.protocol.types.page.AppManifest",
     "allDeclaredConstructors": true,
     "allDeclaredFields": true,
     "allDeclaredMethods": true
+  },
+  {
+    "name": "ai.platon.cdt.kt.protocol.types.page.Navigate",
+    "allDeclaredConstructors": true,
+    "allDeclaredFields": true,
+    "allDeclaredMethods": true
+  },
+  {
+    "name": "com.fasterxml.jackson.annotation.JsonProperty",
+    "allDeclaredMethods": true,
+    "allPublicMethods": true
   }
 ]

@@ -5,15 +5,65 @@ import ai.platon.cdt.kt.protocol.events.page.DomContentEventFired
 import ai.platon.cdt.kt.protocol.support.annotations.EventName
 import ai.platon.cdt.kt.protocol.support.types.EventHandler
 import ai.platon.cdt.kt.protocol.types.page.AppManifest
+import ai.platon.cdt.kt.protocol.types.page.Navigate
+import ai.platon.pulsar.chrome.Transport
+import ai.platon.pulsar.chrome.createDevToolsService
 import ai.platon.pulsar.chrome.protocol.transport.DevToolsInvocationHandler
 import ai.platon.pulsar.chrome.util.ProxyClasses
 import ai.platon.pulsar.chrome.util.ReflectUtils
 import ai.platon.pulsar.common.AppPaths
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
+import com.fasterxml.jackson.databind.ObjectMapper
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import java.net.URI
 import java.nio.file.Files
+import java.util.function.Consumer
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.coroutines.Continuation
 
 data class NativeSmokePayload(val name: String, val count: Int)
+
+/**
+ * In-process CDP transport: answers every command with a canned response and can push
+ * server-side events back to the dispatcher, without any real Chrome instance.
+ */
+private class LoopbackTransport(private val responder: (method: String, id: Long) -> String) : Transport {
+    private val handlers = CopyOnWriteArrayList<Consumer<String>>()
+
+    @Volatile
+    private var open = true
+
+    override val isOpen: Boolean get() = open
+
+    override fun connect(uri: URI) {}
+
+    override suspend fun send(message: String) {
+        val node = MAPPER.readTree(message)
+        val id = node.get("id")?.asLong() ?: 0L
+        val method = node.get("method")?.asText().orEmpty()
+        val response = responder(method, id)
+        handlers.forEach { it.accept(response) }
+    }
+
+    override fun addMessageHandler(consumer: Consumer<String>) {
+        handlers += consumer
+    }
+
+    override fun close() {
+        open = false
+    }
+
+    /** Simulates a server-sent CDP event. */
+    fun emit(json: String) {
+        handlers.forEach { it.accept(json) }
+    }
+
+    companion object {
+        private val MAPPER = ObjectMapper()
+    }
+}
 
 fun main() {
     // Trigger the startup path that used to depend on kotlin-reflect.
@@ -26,9 +76,10 @@ fun main() {
     val decoded = mapper.readValue(json, NativeSmokePayload::class.java)
     check(decoded == payload) { "Jackson round-trip failed: $decoded" }
 
-    val cdp = verifyCdpProxies()
+    val proxy = verifyCdpProxies()
+    val roundTrip = runBlocking { verifyInMemoryCdp() }
 
-    println("native-smoke ok | dataDir=${AppPaths.DATA_DIR} | json=$json | cdp=$cdp")
+    println("native-smoke ok | dataDir=${AppPaths.DATA_DIR} | json=$json | cdp=$proxy | roundTrip=$roundTrip")
 }
 
 /**
@@ -59,4 +110,36 @@ private fun verifyCdpProxies(): String {
     checkNotNull(eventName) { "Missing @EventName on ${onDomContentEventFired.name}" }
 
     return "${page.javaClass.simpleName}(${returnType.simpleName},$eventName)"
+}
+
+/**
+ * Drives the real [ai.platon.pulsar.chrome.protocol.transport.ChromeDevToolsImpl] over loopback
+ * transports: a suspend command returns a deserialized DTO, and a pushed CDP event reaches its
+ * listener. This validates Jackson binding plus the full command/event path in the native image.
+ */
+private suspend fun verifyInMemoryCdp(): String {
+    val browser = LoopbackTransport { _, id -> """{"id":$id,"result":{}}""" }
+    val target = LoopbackTransport { method, id ->
+        when (method) {
+            "Page.navigate" -> """{"id":$id,"result":{"frameId":"F1","loaderId":"L1"}}"""
+            else -> """{"id":$id,"result":{}}"""
+        }
+    }
+
+    val devTools = createDevToolsService(browser, target)
+    try {
+        val navigate: Navigate = devTools.page.navigate("about:blank", null, null, null, null)
+        check(navigate.frameId == "F1" && navigate.loaderId == "L1") { "Unexpected navigate result: $navigate" }
+
+        val received = CompletableDeferred<DomContentEventFired>()
+        val listener = devTools.page.onDomContentEventFired(EventHandler { event -> received.complete(event) })
+        target.emit("""{"method":"Page.domContentEventFired","params":{"timestamp":1.5}}""")
+        val event = withTimeout(5_000) { received.await() }
+        listener.off()
+
+        check(event.timestamp == 1.5) { "Unexpected event payload: $event" }
+        return "Navigate(${navigate.frameId},${navigate.loaderId}),event(${event.timestamp})"
+    } finally {
+        devTools.close()
+    }
 }
