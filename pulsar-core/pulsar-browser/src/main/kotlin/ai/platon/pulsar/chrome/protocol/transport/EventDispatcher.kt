@@ -10,7 +10,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.JavaType
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
-import com.fasterxml.jackson.databind.exc.MismatchedInputException
+import com.fasterxml.jackson.databind.JsonMappingException
 import com.fasterxml.jackson.databind.type.TypeFactory
 import kotlinx.coroutines.*
 import org.apache.commons.lang3.StringUtils
@@ -55,11 +55,29 @@ class EventDispatcher : Consumer<String>, AutoCloseable {
             .setDefaultPropertyInclusion(JsonInclude.Include.NON_NULL)
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
             .configure(DeserializationFeature.READ_UNKNOWN_ENUM_VALUES_USING_DEFAULT_VALUE, true)
+
+        /**
+         * Jackson's message for a Kotlin non-null constructor parameter that was absent:
+         * `... Parameter specified as non-null is null: ... parameter initialPriority`.
+         */
+        private val MISSING_PARAMETER_PATTERN = Regex("""parameter ([A-Za-z0-9_]+)""")
     }
 
     private val logger = getLogger(this)
 
     private val tracer = getTracerOrNull(this)
+
+    /**
+     * Events whose payload could not be decoded, counted losslessly and reported at most once
+     * per key per minute (protocol drift must not cost more than the event itself).
+     */
+    private val decodeFailures = EventDecodeFailureReporter()
+
+    /** Number of CDP events dropped because their payload could not be decoded. */
+    val droppedEventCount: Long get() = decodeFailures.totalDropped
+
+    /** Dropped-event counts keyed by `<event>:<missingField>`, for diagnostics and metrics. */
+    fun droppedEventStats(): Map<String, Long> = decodeFailures.snapshot()
 
     private val closed = AtomicBoolean()
     private val invocationFutures: MutableMap<Long, InvocationFuture> = ConcurrentHashMap()
@@ -164,12 +182,11 @@ class EventDispatcher : Consumer<String>, AutoCloseable {
             // println(clazz)
             // RequestWillBeSent, RequestWillBeSentExtraInfo, ResponseReceivedExtra, ResponseReceived, LoadingFinished,
             return OBJECT_MAPPER.readerFor(clazz).readValue(jsonNode)
-        } catch (e: MismatchedInputException) {
-            val message = """
-                Failed converting response to clazz ${clazz.name}
-                $jsonNode
-                """.trimIndent()
-            logger.warn(message, e)
+        } catch (e: JsonMappingException) {
+            // The caller decides whether an undecodable payload is expected (an event listener:
+            // rate-limited drop, see handleEvent0) or fatal (an RPC response). Do not log a
+            // stack here — in the event path that would double-log every dropped event.
+            logger.debug("Failed to convert payload to {} | {}", clazz.name, e.message)
             throw e
         } catch (e: IOException) {
             // logger.warn("Failed converting response to clazz {}", clazz.name, e)
@@ -277,7 +294,7 @@ class EventDispatcher : Consumer<String>, AutoCloseable {
 
         // Handle event in a separate coroutine
         eventDispatcherScope.launch {
-            handleEvent0(params, unmodifiedListeners)
+            handleEvent0(name, params, unmodifiedListeners)
         }
     }
 
@@ -286,23 +303,69 @@ class EventDispatcher : Consumer<String>, AutoCloseable {
      *
      * Do not throw any exception, all exceptions are caught and logged.
      *
+     * A payload that does not match the client's protocol types is **expected** when driving a
+     * non-Chromium CDP implementation: moli 1.1.28 omits `Network.Request.initialPriority`, a
+     * schema-required field. That must cost this event only — never the stream, the listeners or
+     * the log (one rate-limited report instead of a stack per occurrence).
+     *
      * A typical Server Side Event:
      * ```json
      * {"method":"Page.frameStartedLoading","params":{"frameId":"53F48CA08C50A3A72887CB9F15B293D5"}}
      * ```
      *
+     * @param name the event method name, used in diagnostics
      * @param params the params node
      * @param unmodifiedListeners the listeners
      * @throws ChromeRPCException if the event could not be handled
      * */
-    private suspend fun handleEvent0(params: JsonNode, unmodifiedListeners: Iterable<DevToolsEventListener>) {
+    private suspend fun handleEvent0(
+        name: String,
+        params: JsonNode,
+        unmodifiedListeners: Iterable<DevToolsEventListener>
+    ) {
         try {
-            handleEvent1(params, unmodifiedListeners)
-        } catch (e: MismatchedInputException) {
-            logger.warn("Mismatched input, Chrome might have upgraded the protocol | {}", e.message)
+            handleEvent1(name, params, unmodifiedListeners)
+        } catch (e: JsonMappingException) {
+            // Protocol drift (a missing non-null field is a ValueInstantiationException, a
+            // shape mismatch a MismatchedInputException): drop THIS event, keep the stream.
+            reportUndecodableEvent(name, e)
         } catch (t: Throwable) {
-            logger.warn("Failed to handle event", t)
+            logger.warn("Failed to handle event | {}", name, t)
         }
+    }
+
+    /**
+     * Report a dropped event at most once per key per minute, and count every occurrence.
+     *
+     * The key is `<event>:<missing field>` when Jackson names the absent constructor parameter,
+     * otherwise the event name. The message names the field so an operator can tell "this engine
+     * does not implement X" apart from a real bug.
+     */
+    private fun reportUndecodableEvent(name: String, e: JsonMappingException) {
+        val missing = MISSING_PARAMETER_PATTERN.find(e.message.orEmpty())?.groupValues?.getOrNull(1)
+        val key = if (missing.isNullOrBlank()) name else "$name:$missing"
+        val occurrences = decodeFailures.count(key) + 1
+        // Every drop is counted, even when its report is rate-limited: the loss stays visible.
+        ChromeDevToolsImpl.numDroppedEvents.inc()
+        if (!decodeFailures.record(key)) {
+            logger.debug("Dropped event '{}' again (#{}) | {}", key, occurrences, e.message)
+            return
+        }
+
+        val reason = if (missing.isNullOrBlank()) {
+            "the payload does not match this client's protocol types"
+        } else {
+            "the payload is missing the schema-required field '$missing' (the engine does not send it)"
+        }
+        logger.warn(
+            "Dropped CDP event '{}' (#{}): {}. The event stream continues; further drops of this key " +
+                "are reported at most once per {}s | {}",
+            name,
+            occurrences,
+            reason,
+            EventDecodeFailureReporter.DEFAULT_WARN_INTERVAL_MILLIS / 1000,
+            StringUtils.abbreviateMiddle(e.message ?: e.javaClass.simpleName, "...", 400)
+        )
     }
 
     /**
@@ -312,7 +375,11 @@ class EventDispatcher : Consumer<String>, AutoCloseable {
      * ```
      * */
     @Throws(ChromeRPCException::class, IOException::class)
-    private suspend fun handleEvent1(params: JsonNode, unmodifiedListeners: Iterable<DevToolsEventListener>) {
+    private suspend fun handleEvent1(
+        name: String,
+        params: JsonNode,
+        unmodifiedListeners: Iterable<DevToolsEventListener>
+    ) {
         var event: Any? = null
         for (listener in unmodifiedListeners) {
             if (event == null) {
@@ -328,7 +395,9 @@ class EventDispatcher : Consumer<String>, AutoCloseable {
                 )
                 logger.debug("Failed to handle event", e)
                 // Let the exception throw again, they might be caught by RobustRPC, or somewhere else
-                throw ChromeRPCException("Failed to handle event | ${listener.key}, ${listener.paramType}", e)
+                throw ChromeRPCException(
+                    "Failed to handle event | $name | ${listener.key}, ${listener.paramType}", e
+                )
             }
         }
     }

@@ -61,6 +61,13 @@ internal class ChromeDevToolsImpl(
         private val metricsPrefix = "c.i.BasicDevTools.global"
         private val numInvokes = metrics.counter("$metricsPrefix.invokes")
         val numAccepts = metrics.counter("$metricsPrefix.accepts")
+
+        /**
+         * Events dropped because their payload did not match the client's protocol types
+         * (a non-Chromium engine omitted a schema-required field, etc.). Every drop is counted
+         * here even when its log report is rate-limited, so the loss is never invisible.
+         */
+        val numDroppedEvents = metrics.counter("$metricsPrefix.dropped_events")
         private val gauges = mapOf(
             "idleTime" to Gauge { idleTime.readable() }
         )
