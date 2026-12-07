@@ -306,7 +306,7 @@ abstract class AbstractRelaxedConfiguration {
      * @param <T> a T object.
      * @return a T object.
     </T> */
-    fun <T : Enum<T>?> getEnum(name: String, defaultValue: T) = p(name).getEnum(defaultValue)
+    fun <T : Enum<T>> getEnum(name: String, defaultValue: T): T = p(name).getEnum(defaultValue)
 
     /**
      * Get the comma delimited values of the `name` property as

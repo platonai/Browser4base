@@ -261,14 +261,14 @@
 
         <!--  Language  -->
         <javaVersion>17</javaVersion>
-        <kotlinVersion>2.2.21</kotlinVersion>
+        <kotlinVersion>2.5.0</kotlinVersion>
 
         <!--  Kotlin  -->
         <kotlin.version>${kotlinVersion}</kotlin.version>
         <maven.compiler.release>${javaVersion}</maven.compiler.release>
         <kotlin.compiler.jvmTarget>${javaVersion}</kotlin.compiler.jvmTarget>
 
-        <spring-boot.version>4.0.5</spring-boot.version>
+        <spring-boot.version>4.2.0</spring-boot.version>
         <browser4.base.version>${project.version}</browser4.base.version>
 
         <!-- keep consistent with io.modelcontextprotocol:kotlin-sdk-core-jvm:jar:0.8.1 -->
