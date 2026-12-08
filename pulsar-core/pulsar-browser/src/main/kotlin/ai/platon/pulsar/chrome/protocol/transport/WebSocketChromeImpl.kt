@@ -251,11 +251,11 @@ internal class WebSocketChromeImpl(
     private fun browserTabOf(node: JsonNode): BrowserTab? = browserTabOf(node, host, port)
 
     private fun createDevTools0(tab: BrowserTab, config: DevToolsConfig): RemoteDevTools {
-        val browserTransport = KtorTransport.create(URI.create(browserWebSocketUrl))
+        val browserLevelTransport = KtorTransport.create(URI.create(browserWebSocketUrl))
         val pageUrl = tab.webSocketDebuggerUrl?.takeIf { it.isNotBlank() }
             ?: pageWebSocketUrl(host, port, tab.id)
-        val targetTransport = KtorTransport.create(URI.create(pageUrl))
-        return ChromeDevToolsImpl(browserTransport, targetTransport, config)
+        val pageLevelTransport = KtorTransport.create(URI.create(pageUrl))
+        return ChromeDevToolsImpl(browserLevelTransport, pageLevelTransport, config)
     }
 
     private fun browserCommand(method: String, params: Map<String, Any?> = emptyMap()): JsonNode {

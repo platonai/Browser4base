@@ -129,10 +129,10 @@ suspend inline operator fun <reified T : Any> RemoteDevTools.invoke(
  * same connection object internally.
  */
 fun createDevToolsService(
-    browserTransport: Transport,
-    targetTransport: Transport,
+    browserLevelTransport: Transport,
+    pageLevelTransport: Transport,
     config: DevToolsConfig = DevToolsConfig()
-): RemoteDevTools = ChromeDevToolsImpl(browserTransport, targetTransport, config)
+): RemoteDevTools = ChromeDevToolsImpl(browserLevelTransport, pageLevelTransport, config)
 
 // Compatibility
 typealias RemoteChrome = ChromeService

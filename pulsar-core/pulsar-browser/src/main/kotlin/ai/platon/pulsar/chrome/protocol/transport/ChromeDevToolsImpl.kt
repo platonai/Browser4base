@@ -47,8 +47,10 @@ internal class DomainProxyCache(impl: Any) {
 }
 
 internal class ChromeDevToolsImpl(
-    private val browserTransport: Transport,
-    private val targetTransport: Transport,
+    /** Browser-level CDP connection (`/devtools/browser/<id>`); serves the `Target` domain. */
+    private val browserLevelTransport: Transport,
+    /** Page-level CDP connection (`/devtools/page/<id>`); serves `Page`, `DOM`, `Runtime`, ... */
+    private val pageLevelTransport: Transport,
     private val config: DevToolsConfig
 ) : RemoteDevTools, AutoCloseable {
 
@@ -81,7 +83,7 @@ internal class ChromeDevToolsImpl(
 
     private val closeLatch = CountDownLatch(1)
     private val closed = AtomicBoolean()
-    override val isOpen get() = !closed.get() && targetTransport.isOpen
+    override val isOpen get() = !closed.get() && pageLevelTransport.isOpen
 
     private val dispatcher = EventDispatcher()
 
@@ -89,8 +91,8 @@ internal class ChromeDevToolsImpl(
     val domainCache = DomainProxyCache(this)
 
     init {
-        browserTransport.addMessageHandler(dispatcher)
-        targetTransport.addMessageHandler(dispatcher)
+        browserLevelTransport.addMessageHandler(dispatcher)
+        pageLevelTransport.addMessageHandler(dispatcher)
         // Circular reference: allow command handler to call back into devTools.invoke()
         domainCache.commandHandler.devTools = this
     }
@@ -105,12 +107,12 @@ internal class ChromeDevToolsImpl(
      */
     override suspend fun reconnect(): Boolean {
         if (closed.get()) return false
-        if (targetTransport.isOpen && browserTransport.isOpen) return true
+        if (pageLevelTransport.isOpen && browserLevelTransport.isOpen) return true
 
         return runCatching {
-            if (!browserTransport.isOpen) browserTransport.reconnect()
-            if (!targetTransport.isOpen) targetTransport.reconnect()
-            targetTransport.isOpen && browserTransport.isOpen
+            if (!browserLevelTransport.isOpen) browserLevelTransport.reconnect()
+            if (!pageLevelTransport.isOpen) pageLevelTransport.reconnect()
+            pageLevelTransport.isOpen && browserLevelTransport.isOpen
         }.getOrDefault(false)
     }
 
@@ -292,15 +294,18 @@ internal class ChromeDevToolsImpl(
     }
 
     /**
-     * Send the message to the server and return immediately
-     * */
+     * Sends the message to the server and returns immediately.
+     *
+     * `Target.*` commands are served by the browser process, so they must go over the
+     * browser-level connection; every other domain acts on the attached page and goes over
+     * the page-level connection. See
+     * https://github.com/hardkoded/puppeteer-sharp/issues/796 for why the routing matters.
+     */
     private suspend fun sendToBrowser(method: String, message: String) {
-        // See https://github.com/hardkoded/puppeteer-sharp/issues/796 to understand why we need handle Target methods
-        // differently.
         if (method.startsWith("Target.")) {
-            browserTransport.send(message)
+            browserLevelTransport.send(message)
         } else {
-            targetTransport.send(message)
+            pageLevelTransport.send(message)
         }
     }
 
@@ -364,8 +369,8 @@ internal class ChromeDevToolsImpl(
             //    destroy semantics: we skip the old 10 s drain because
             //    dispatcher.close() above already handles pending futures.
             runCatching {
-                targetTransport.close()
-                browserTransport.close()
+                pageLevelTransport.close()
+                browserLevelTransport.close()
             }.onFailure { warnForClose(this, it) }
 
             closeLatch.countDown()

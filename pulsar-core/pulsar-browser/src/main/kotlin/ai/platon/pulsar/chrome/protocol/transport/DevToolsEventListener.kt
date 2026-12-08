@@ -154,16 +154,16 @@ internal class ChromeImpl(
     private fun createDevTools0(version: ChromeVersion, tab: BrowserTab, config: DevToolsConfig): RemoteDevTools {
         val browserUrl = version.webSocketDebuggerUrl
             ?: throw ChromeIOException("Invalid web socket url to browser")
-        val browserTransport = KtorTransport.create(URI.create(browserUrl))
+        val browserLevelTransport = KtorTransport.create(URI.create(browserUrl))
 
         // Connect to a tab via web socket
         val debuggerUrl = tab.webSocketDebuggerUrl
             ?: throw ChromeIOException("Invalid web socket url to page")
-        val targetTransport = KtorTransport.create(URI.create(debuggerUrl))
+        val pageLevelTransport = KtorTransport.create(URI.create(debuggerUrl))
 
         // Directly instantiate the now-concrete ChromeDevToolsImpl — the domainCache and
         // circular commandHandler.devTools reference are set up in its init block.
-        return ChromeDevToolsImpl(browserTransport, targetTransport, config)
+        return ChromeDevToolsImpl(browserLevelTransport, pageLevelTransport, config)
     }
 
     /**
