@@ -347,6 +347,7 @@ class EventDispatcher : Consumer<String>, AutoCloseable {
         val occurrences = decodeFailures.count(key) + 1
         // Every drop is counted, even when its report is rate-limited: the loss stays visible.
         ChromeDevToolsImpl.numDroppedEvents.inc()
+        CdpEventMetrics.recordDroppedEvent()
         if (!decodeFailures.record(key)) {
             logger.debug("Dropped event '{}' again (#{}) | {}", key, occurrences, e.message)
             return

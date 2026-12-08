@@ -16,15 +16,20 @@ import java.util.concurrent.ConcurrentHashMap
  * Keys are `<event>:<missingField>` (or just the event name when the failure is not a missing
  * field), so one noisy field cannot silence the report for another.
  *
+ * Every CDP connection has its own dispatcher, so the "when did we last warn" state is **shared
+ * across dispatchers** by default: a two-context crawl used to print one line per connection for
+ * the same key. The counters stay per dispatcher, so each connection still knows what it lost.
+ *
  * @property warnIntervalMillis minimum spacing between two log-worthy reports for the same key
  * @property clock the clock, injectable so the rate limit is testable without sleeping
+ * @property lastWarnAt the shared throttle state; pass a private map to isolate a test
  */
 internal class EventDecodeFailureReporter(
     private val warnIntervalMillis: Long = DEFAULT_WARN_INTERVAL_MILLIS,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val lastWarnAt: ConcurrentHashMap<String, Long> = sharedLastWarnAt,
 ) {
     private val counts = ConcurrentHashMap<String, Long>()
-    private val lastWarnAt = ConcurrentHashMap<String, Long>()
 
     /** Total number of dropped events since the dispatcher was created. */
     val totalDropped: Long get() = counts.values.sum()
@@ -58,5 +63,14 @@ internal class EventDecodeFailureReporter(
     companion object {
         /** One report per key per minute: enough to notice, never enough to flood. */
         const val DEFAULT_WARN_INTERVAL_MILLIS = 60_000L
+
+        /**
+         * The throttle state shared by every dispatcher on the JVM.
+         *
+         * A dispatcher is created per CDP connection, so a per-instance window would still print
+         * one line per tab/context for the same undecodable event. Sharing only the timestamps
+         * keeps the per-connection counters intact.
+         */
+        internal val sharedLastWarnAt = ConcurrentHashMap<String, Long>()
     }
 }
