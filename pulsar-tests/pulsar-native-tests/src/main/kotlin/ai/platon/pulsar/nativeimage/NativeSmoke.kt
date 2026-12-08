@@ -19,6 +19,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.net.URI
 import java.nio.file.Files
+import java.util.Locale
 import java.util.function.Consumer
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.coroutines.Continuation
@@ -66,21 +67,35 @@ private class LoopbackTransport(private val responder: (method: String, id: Long
 }
 
 fun main() {
+    val t0 = System.nanoTime()
+
     // Trigger the startup path that used to depend on kotlin-reflect.
     AppPaths.initialize()
     check(Files.isDirectory(AppPaths.DATA_DIR)) { "Required data directory was not created: ${AppPaths.DATA_DIR}" }
+    val tAppPaths = msSince(t0)
 
     val mapper = pulsarObjectMapper()
     val payload = NativeSmokePayload("pulsar", 4)
     val json = mapper.writeValueAsString(payload)
     val decoded = mapper.readValue(json, NativeSmokePayload::class.java)
     check(decoded == payload) { "Jackson round-trip failed: $decoded" }
+    val tJson = msSince(t0)
 
     val proxy = verifyCdpProxies()
-    val roundTrip = runBlocking { verifyInMemoryCdp() }
+    val tProxy = msSince(t0)
 
-    println("native-smoke ok | dataDir=${AppPaths.DATA_DIR} | json=$json | cdp=$proxy | roundTrip=$roundTrip")
+    val cdp = runBlocking { verifyInMemoryCdp(t0) }
+    val roundTrip = cdp.result
+
+    val timing = "appPaths=%.2f json=%.2f proxy=%.2f cdpReady=%.2f firstCommand=%.2f total=%.2f"
+        .format(Locale.US, tAppPaths, tJson, tProxy, cdp.connectMs, cdp.firstCommandMs, msSince(t0))
+
+    println("native-smoke ok | dataDir=${AppPaths.DATA_DIR} | json=$json | cdp=$proxy | roundTrip=$roundTrip | timing(ms): $timing")
 }
+
+private fun msSince(start: Long) = (System.nanoTime() - start) / 1_000_000.0
+
+private data class CdpTiming(val connectMs: Double, val firstCommandMs: Double, val result: String)
 
 /**
  * Exercises the CDP dynamic-proxy path without a real Chrome: a standard JDK proxy over a
@@ -117,7 +132,7 @@ private fun verifyCdpProxies(): String {
  * transports: a suspend command returns a deserialized DTO, and a pushed CDP event reaches its
  * listener. This validates Jackson binding plus the full command/event path in the native image.
  */
-private suspend fun verifyInMemoryCdp(): String {
+private suspend fun verifyInMemoryCdp(t0: Long): CdpTiming {
     val browser = LoopbackTransport { _, id -> """{"id":$id,"result":{}}""" }
     val target = LoopbackTransport { method, id ->
         when (method) {
@@ -127,8 +142,10 @@ private suspend fun verifyInMemoryCdp(): String {
     }
 
     val devTools = createDevToolsService(browser, target)
+    val connectMs = msSince(t0)
     try {
         val navigate: Navigate = devTools.page.navigate("about:blank", null, null, null, null)
+        val firstCommandMs = msSince(t0)
         check(navigate.frameId == "F1" && navigate.loaderId == "L1") { "Unexpected navigate result: $navigate" }
 
         val received = CompletableDeferred<DomContentEventFired>()
@@ -138,7 +155,7 @@ private suspend fun verifyInMemoryCdp(): String {
         listener.off()
 
         check(event.timestamp == 1.5) { "Unexpected event payload: $event" }
-        return "Navigate(${navigate.frameId},${navigate.loaderId}),event(${event.timestamp})"
+        return CdpTiming(connectMs, firstCommandMs, "Navigate(${navigate.frameId},${navigate.loaderId}),event(${event.timestamp})")
     } finally {
         devTools.close()
     }
