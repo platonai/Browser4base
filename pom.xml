@@ -154,6 +154,11 @@
                     <plugin>
                         <groupId>org.apache.maven.plugins</groupId>
                         <artifactId>maven-source-plugin</artifactId>
+                        <configuration>
+                            <!-- Keep sources jars free of src/main/resources (large test fixtures)
+                                 so releases stay within Maven Central publishing size limits -->
+                            <excludeResources>true</excludeResources>
+                        </configuration>
                         <executions>
                             <execution>
                                 <id>attach-sources</id>
