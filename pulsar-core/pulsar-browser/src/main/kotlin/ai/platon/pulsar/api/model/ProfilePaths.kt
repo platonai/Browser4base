@@ -22,6 +22,22 @@ object ProfilePaths {
     // NOTE: the user-default context is not a default context.
     val DEFAULT_CONTEXT_DIR: Path = AppPaths.CONTEXT_DEFAULT_DIR
 
+    /**
+     * The default context dir for a browser engine: `browser/<engine>/default`.
+     *
+     * Chrome (and an unset engine) keeps [DEFAULT_CONTEXT_DIR]; a non-Chromium engine gets a
+     * directory of its own instead of a `browser/chrome/...` path that names another product
+     * (issue #664). The engine name must be a plain directory segment.
+     */
+    fun defaultContextDir(engine: String?): Path {
+        val segment = engine?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it != "chrome" }
+            ?: return DEFAULT_CONTEXT_DIR
+        require(segment.all { it.isLetterOrDigit() || it == '-' || it == '_' }) {
+            "Illegal engine name for a context dir: '$engine'"
+        }
+        return AppPaths.BROWSER_DATA_DIR.resolve(segment).resolve("default")
+    }
+
     // The prototype context directory, all privacy contexts copies browser data from the prototype.
     // A typical prototype data dir is: ~/.browser4/browser/chrome/prototype/google-chrome/
     val PROTOTYPE_DATA_DIR: Path = AppPaths.CHROME_DATA_DIR_PROTOTYPE

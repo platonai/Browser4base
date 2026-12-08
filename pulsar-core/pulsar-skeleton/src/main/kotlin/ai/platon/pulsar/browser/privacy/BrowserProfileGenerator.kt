@@ -1,7 +1,10 @@
 package ai.platon.pulsar.browser.privacy
 
 import ai.platon.pulsar.api.BrowserProfile
+import ai.platon.pulsar.api.model.BrowserSettings
+import ai.platon.pulsar.api.model.ProfilePaths
 import ai.platon.pulsar.common.browser.BrowserFiles
+import ai.platon.pulsar.common.browser.BrowserProfileMode
 import ai.platon.pulsar.common.browser.fingerprint.Fingerprint
 import ai.platon.pulsar.common.config.CapabilityTypes.*
 import ai.platon.pulsar.common.config.ImmutableConfig
@@ -19,9 +22,27 @@ open class DefaultBrowserProfileGenerator : BrowserProfileGenerator {
     override var conf: ImmutableConfig = ImmutableConfig()
 
     @Throws(Exception::class)
-    override fun invoke(fingerprint: Fingerprint): BrowserProfile =
-        BrowserProfile.createDefault(fingerprint.browserType)
+    override fun invoke(fingerprint: Fingerprint): BrowserProfile {
+        // A non-Chromium channel must not live under `browser/chrome/...`: that path names
+        // another product and confuses operators reading the data dir (issue #664). Chrome and
+        // an unset engine keep the historical default dir.
+        val engine = conf.get(ENGINE_CHANNEL_KEY)?.trim()?.lowercase()
+        val contextDir = ProfilePaths.defaultContextDir(engine)
+        if (contextDir == ProfilePaths.DEFAULT_CONTEXT_DIR) {
+            return BrowserProfile.createDefault(fingerprint.browserType)
+        }
+
+        Files.createDirectories(contextDir)
+        BrowserSettings.withBrowserContextMode(BrowserProfileMode.DEFAULT, fingerprint.browserType)
+        return BrowserProfile.create(fingerprint.browserType, contextDir)
+    }
 }
+
+/**
+ * The generic browser-channel key. The channel abstraction itself lives in the product
+ * (Browser4), but the profile directory is owned here and has to name the engine.
+ */
+private const val ENGINE_CHANNEL_KEY = "browser.channel"
 
 open class SystemDefaultBrowserProfileGenerator : BrowserProfileGenerator {
     override var conf: ImmutableConfig = ImmutableConfig()

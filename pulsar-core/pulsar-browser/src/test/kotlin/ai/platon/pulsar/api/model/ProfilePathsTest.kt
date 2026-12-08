@@ -1,5 +1,6 @@
 package ai.platon.pulsar.api.model
 
+import ai.platon.pulsar.common.AppPaths
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -141,5 +142,45 @@ class ProfilePathsTest {
         val names = listOf("a.b", "a-b", "a_b", "ab").map { ProfilePaths.externalContextDir(it).fileName.toString() }
 
         assertEquals(names.size, names.toSet().size, "every key must keep its own directory: $names")
+    }
+}
+
+/**
+ * A non-Chromium engine must not be reported as living under `browser/chrome/...`: the path is
+ * operator-visible and names the wrong product (issue #664).
+ * */
+@Tag("Unit")
+@Tag("Fast")
+@DisplayName("a non-Chromium engine gets a context dir named after it")
+class DefaultContextDirTest {
+
+    @Test
+    @DisplayName("chrome and an unset engine keep the historical default context dir")
+    fun chromeKeepsTheDefaultContextDir() {
+        assertEquals(ProfilePaths.DEFAULT_CONTEXT_DIR, ProfilePaths.defaultContextDir(null))
+        assertEquals(ProfilePaths.DEFAULT_CONTEXT_DIR, ProfilePaths.defaultContextDir(""))
+        assertEquals(ProfilePaths.DEFAULT_CONTEXT_DIR, ProfilePaths.defaultContextDir("   "))
+        assertEquals(ProfilePaths.DEFAULT_CONTEXT_DIR, ProfilePaths.defaultContextDir("chrome"))
+        assertEquals(ProfilePaths.DEFAULT_CONTEXT_DIR, ProfilePaths.defaultContextDir(" Chrome "))
+    }
+
+    @Test
+    @DisplayName("a non-Chromium engine gets its own context dir")
+    fun aNonChromiumEngineGetsItsOwnContextDir() {
+        val dir = ProfilePaths.defaultContextDir("moli")
+
+        assertEquals(AppPaths.BROWSER_DATA_DIR.resolve("moli").resolve("default"), dir)
+        assertEquals("moli", dir.parent.fileName.toString())
+        assertEquals("default", dir.fileName.toString())
+        assertFalse(dir.startsWith(ProfilePaths.DEFAULT_CONTEXT_DIR))
+    }
+
+    @Test
+    @DisplayName("the engine name is normalized and must be a plain path segment")
+    fun theEngineNameMustBeAPlainPathSegment() {
+        assertEquals(ProfilePaths.defaultContextDir("moli"), ProfilePaths.defaultContextDir(" MOLI "))
+        assertThrows<IllegalArgumentException>("a path traversal must be rejected") {
+            ProfilePaths.defaultContextDir("../escape")
+        }
     }
 }
