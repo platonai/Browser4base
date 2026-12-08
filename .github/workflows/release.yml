@@ -101,6 +101,9 @@ jobs:
           prerelease: ${{ contains(steps.version.outputs.tag, '-rc.') || contains(steps.version.outputs.tag, '-alpha') || contains(steps.version.outputs.tag, '-beta') }}
       - name: Update Documentation
         id: update-docs
+        # Documentation reflects stable releases only; prerelease versions
+        # (e.g. 4.12.0-rc.1) are not valid X.Y.Z inputs for this action.
+        if: ${{ !contains(steps.version.outputs.tag, '-rc.') && !contains(steps.version.outputs.tag, '-alpha') && !contains(steps.version.outputs.tag, '-beta') }}
         uses: ./.github/actions/update-docs
         with:
           version: ${{ steps.version.outputs.version }}
