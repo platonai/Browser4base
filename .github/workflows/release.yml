@@ -227,6 +227,12 @@ jobs:
           if not snapshot_version:
               raise SystemExit("VERSION file is empty")
 
+          # A release tag may already carry a final version (e.g. 4.12.0-rc.1)
+          # because the version was bumped before tagging — nothing to convert.
+          if not snapshot_version.endswith("-SNAPSHOT"):
+              print(f"VERSION already contains a release version ({snapshot_version}); skipping SNAPSHOT replacement")
+              raise SystemExit(0)
+
           print(f"=== Preparing release versions ===")
           print(f"Snapshot version: {snapshot_version}")
           print(f"Release version: {release_version}")
