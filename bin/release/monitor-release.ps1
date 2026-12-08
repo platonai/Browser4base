@@ -158,6 +158,7 @@ $triggerArgs = @{}
 if ($remote)      { $triggerArgs['remote'] = $remote }
 if ($message)     { $triggerArgs['message'] = $message }
 if ($Yes)         { $triggerArgs['Yes'] = $true }
+if ($Force)       { $triggerArgs['Force'] = $true }
 
 # Capture all output streams so we can extract the tag
 $tagOutput = & $triggerScript @triggerArgs 2>&1
