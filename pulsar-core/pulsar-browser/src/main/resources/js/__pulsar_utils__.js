@@ -1356,6 +1356,12 @@ __pulsar_utils__.serializeAnnotatedHTML = function(root, metaLinks) {
                     }
                 }
             }
+            if (data.textNodeRectsDropped) {
+                // How many text-node boxes the budget dropped; lets consumers
+                // distinguish truncation from zero-size/whitespace omissions.
+                html += ' ' + (config.ATTR_TEXT_NODE_VI_TRUNCATED || 'tvt')
+                    + '="' + data.textNodeRectsDropped + '"';
+            }
         }
 
         // Void elements have no children and no closing tag

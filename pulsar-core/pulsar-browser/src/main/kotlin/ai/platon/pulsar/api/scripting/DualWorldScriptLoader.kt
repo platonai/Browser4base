@@ -224,7 +224,12 @@ open class DualWorldScriptLoader(
             "ATTR_OVERFLOW_HIDDEN" to AppConstants.PULSAR_ATTR_OVERFLOW_HIDDEN,
             "ATTR_OVERFLOW_VISIBLE" to AppConstants.PULSAR_ATTR_OVERFLOW_VISIBLE,
             "ATTR_ELEMENT_NODE_VI" to AppConstants.PULSAR_ATTR_ELEMENT_NODE_VI,
-            "ATTR_TEXT_NODE_VI" to AppConstants.PULSAR_ATTR_TEXT_NODE_VI
-        ).also { jsInitParameters.putAll(it) }
+            "ATTR_TEXT_NODE_VI" to AppConstants.PULSAR_ATTR_TEXT_NODE_VI,
+            "ATTR_TEXT_NODE_VI_TRUNCATED" to AppConstants.PULSAR_ATTR_TEXT_NODE_VI_TRUNCATED,
+            "TEXT_NODE_RECT" to "parent",
+            "TEXT_NODE_RECT_MAX_PER_ELEMENT" to 8,
+            "TEXT_NODE_RECT_MAX_TOTAL" to 0,
+            "TEXT_NODE_RECT_SKIP_WHITESPACE" to true
+        ).forEach { (name, value) -> jsInitParameters.getOrPut(name) { value } }
     }
 }

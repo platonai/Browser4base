@@ -201,6 +201,69 @@ describe('getDocumentRect', () => {
     });
 });
 
+describe('getTextNodeDocumentRect', () => {
+    /**
+     * jsdom has no layout engine, so stub Range to return the supplied rects.
+     */
+    function stubRange(rects) {
+        return jest.spyOn(document, 'createRange').mockReturnValue({
+            selectNodeContents: () => {},
+            getClientRects: () => rects,
+        });
+    }
+
+    afterEach(() => {
+        jest.restoreAllMocks();
+    });
+
+    test('unions every line rect and converts to document coordinates', () => {
+        const text = document.body.querySelector('p').firstChild;
+        stubRange([
+            new DOMRect(10, 20, 100, 16),
+            new DOMRect(10, 40, 60, 16),
+        ]);
+
+        withScroll(5, 120, () => {
+            const rect = __pulsar_utils__.getTextNodeDocumentRect(text);
+            expect(rect).toBeInstanceOf(DOMRect);
+            expect(rect.left).toBe(15);
+            expect(rect.top).toBe(140);
+            expect(rect.width).toBe(100);
+            expect(rect.height).toBe(36);
+        });
+    });
+
+    test('ignores zero-size rects and returns false when nothing is measurable', () => {
+        const text = document.body.querySelector('p').firstChild;
+        stubRange([new DOMRect(0, 0, 0, 0), new DOMRect(10, 20, 0, 16)]);
+
+        expect(__pulsar_utils__.getTextNodeDocumentRect(text)).toBe(false);
+    });
+
+    test('returns false for whitespace-only text without measuring', () => {
+        document.body.innerHTML = '<p>   </p>';
+        const text = document.body.querySelector('p').firstChild;
+        const rangeSpy = stubRange([new DOMRect(0, 0, 10, 10)]);
+
+        expect(__pulsar_utils__.getTextNodeDocumentRect(text)).toBe(false);
+        expect(rangeSpy).not.toHaveBeenCalled();
+    });
+
+    test('returns false when Range measurement throws', () => {
+        const text = document.body.querySelector('p').firstChild;
+        jest.spyOn(document, 'createRange').mockImplementation(() => {
+            throw new Error('no layout engine');
+        });
+
+        expect(__pulsar_utils__.getTextNodeDocumentRect(text)).toBe(false);
+    });
+
+    test('returns null for non-text nodes', () => {
+        expect(__pulsar_utils__.getTextNodeDocumentRect(document.body)).toBeNull();
+        expect(__pulsar_utils__.getTextNodeDocumentRect(null)).toBeNull();
+    });
+});
+
 describe('NodeOps.getRect', () => {
     test('returns document coordinates for the best element', () => {
         const span = document.body.querySelector('span');

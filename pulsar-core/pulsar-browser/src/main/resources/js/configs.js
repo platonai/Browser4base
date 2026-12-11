@@ -9,7 +9,19 @@ const __pulsar_DEFAULT_CONFIGS = {
     "ATTR_OVERFLOW_VISIBLE": "_visible",
     "ATTR_ELEMENT_NODE_VI": "vi",
     "ATTR_TEXT_NODE_VI": "tv",
+    // Number of text-node boxes dropped by the tvN budget on an element, if any
+    "ATTR_TEXT_NODE_VI_TRUNCATED": "tvt",
     "ATTR_COMPUTED_STYLE": null,
     "ATTR_ELEMENT_NODE_DATA": null,
-    "VI_COMPRESSION": "none"
+    "VI_COMPRESSION": "none",
+    // How a text node's `tvN` box is measured:
+    // - "parent" (default): the parent element's rect, byte-compatible with older captures
+    // - "range": the union of the text node's own Range line boxes, in document coordinates
+    "TEXT_NODE_RECT": "parent",
+    // Anti-explosion budget for tvN: max boxes per element (0 = unlimited),
+    // max boxes per document (0 = unlimited), and whether collapsible
+    // whitespace-only text nodes are skipped before budgeting.
+    "TEXT_NODE_RECT_MAX_PER_ELEMENT": 8,
+    "TEXT_NODE_RECT_MAX_TOTAL": 0,
+    "TEXT_NODE_RECT_SKIP_WHITESPACE": true
 };

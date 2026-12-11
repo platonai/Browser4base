@@ -210,6 +210,60 @@ __pulsar_utils__.getTextNodeClientRect = function(node) {
 };
 
 /**
+ * Get the document (absolute page) rect of a text node, measured from its own
+ * line boxes.
+ *
+ * Unlike `getTextNodeClientRect()`, which returns the first line rect only,
+ * this function unions every non-empty rect reported by
+ * `Range.selectNodeContents(node).getClientRects()` before converting the
+ * result to document coordinates.  It is the measurement behind the opt-in
+ * `TEXT_NODE_RECT: "range"` mode; the default (`"parent"`) path keeps using the
+ * parent element rect through `NodeOps.getRect()`.
+ *
+ * @param node {Node|Text}
+ * @return {DOMRect|Boolean|null} the union rect in document coordinates,
+ *   `false` when the text has no measurable box, `null` for non-text nodes.
+ * */
+__pulsar_utils__.getTextNodeDocumentRect = function(node) {
+    if (!node || node.nodeType !== Node.TEXT_NODE) {
+        return null;
+    }
+
+    // Align with getTextNodeClientRect(): whitespace-only text produces no box.
+    if (this.getTextContent(node).length === 0) {
+        return false;
+    }
+
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+    try {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const rects = range.getClientRects();
+        for (let i = 0; i < rects.length; ++i) {
+            const r = rects[i];
+            if (r.width > 0 && r.height > 0) {
+                left = Math.min(left, r.left);
+                top = Math.min(top, r.top);
+                right = Math.max(right, r.right);
+                bottom = Math.max(bottom, r.bottom);
+            }
+        }
+    } catch (e) {
+        // An incomplete Range implementation must not break the whole capture.
+        return false;
+    }
+
+    if (right <= left || bottom <= top) {
+        return false;
+    }
+
+    const scrollX = window.scrollX || window.pageXOffset || 0;
+    const scrollY = window.scrollY || window.pageYOffset || 0;
+
+    return new DOMRect(left + scrollX, top + scrollY, right - left, bottom - top);
+};
+
+/**
  * Get the rect of any node in document (absolute page) coordinates:
  * the client rect plus the current scroll offsets.
  *

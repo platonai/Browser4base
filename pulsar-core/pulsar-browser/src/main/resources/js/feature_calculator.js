@@ -43,6 +43,37 @@ function _isParentOverflowHidden(parentNode, config) {
 }
 
 /**
+ * Read a non-negative integer tvN budget from the runtime config.
+ *
+ * @param value {*} configured value
+ * @param defaultValue {Number} used when the value is absent or invalid
+ * @return {Number} a non-negative integer, 0 meaning unlimited where applicable
+ * */
+function _readTextNodeRectBudget(value, defaultValue) {
+    let budget = Number(value);
+    return Number.isFinite(budget) && budget >= 0 ? Math.floor(budget) : defaultValue;
+}
+
+/**
+ * Whether a parent element preserves whitespace, in which case whitespace-only
+ * text nodes still carry layout and must not be skipped.
+ *
+ * @param parent {Element}
+ * @return {Boolean}
+ * */
+function _preservesWhitespace(parent) {
+    let parentExt = parent.__pulsar_nodeExt;
+    let whiteSpace = parentExt && parentExt.styles ? parentExt.styles["white-space"] : null;
+    if (!whiteSpace) {
+        // Fallback for callers that reach a text node before the parent style
+        // snapshot exists; never treat unknown whitespace as collapsible.
+        whiteSpace = window.getComputedStyle(parent).getPropertyValue("white-space");
+    }
+    return whiteSpace === "pre" || whiteSpace === "pre-wrap"
+        || whiteSpace === "pre-line" || whiteSpace === "break-spaces";
+}
+
+/**
  * Create a new NodeFeatureCalculator
  */
 let __pulsar_NodeFeatureCalculator = function() {
@@ -53,6 +84,11 @@ let __pulsar_NodeFeatureCalculator = function() {
     this.debug = this.config.debug;
 
     this.sequence = 0;
+
+    // tvN anti-explosion budget, scoped to one compute(): emitted boxes per
+    // parent element and across the whole document.
+    this._textNodeRectCounts = new WeakMap();
+    this._textNodeRectTotal = 0;
 };
 
 /**
@@ -78,6 +114,12 @@ __pulsar_NodeFeatureCalculator.prototype.head = function(node, depth) {
     node.__pulsar_nodeExt = new __pulsar_NodeExt(node, this.config);
 
     this.calcSelfIndicator(node, depth);
+
+    if (NodeOps.isText(node)) {
+        // Budget is granted in document order (head pass); the box is measured
+        // later in the reverse tail pass only when a slot was granted.
+        node.__pulsar_tvGranted = this.grantTextNodeRect(node, this.config);
+    }
 };
 
 /**
@@ -98,7 +140,7 @@ __pulsar_NodeFeatureCalculator.prototype.calcSelfIndicator = function(node, dept
     if (NodeOps.isElement(node)) {
         // Browser computed styles. Only leaf elements matter
         nodeExt.propertyNames = this.config.propertyNames || [];
-        let morePropertyNames = nodeExt.propertyNames.concat("overflow");
+        let morePropertyNames = nodeExt.propertyNames.concat("overflow", "white-space");
         nodeExt.styles = __pulsar_utils__.getComputedStyle(node, morePropertyNames);
     }
 
@@ -151,7 +193,12 @@ __pulsar_NodeFeatureCalculator.prototype.tail = function(node, depth) {
         return
     }
 
-    if (NodeOps.isElement(node)) {
+    if (NodeOps.isText(node)) {
+        if (node.__pulsar_tvGranted) {
+            this.storeTextNodeRect(node, nodeExt, config);
+        }
+        delete node.__pulsar_tvGranted;
+    } else if (NodeOps.isElement(node)) {
         var viProps = {};
 
         if (config.ATTR_ELEMENT_NODE_DATA) {
@@ -161,19 +208,6 @@ __pulsar_NodeFeatureCalculator.prototype.tail = function(node, depth) {
 
         viProps.vi = nodeExt.formatDOMRect();
 
-        // calculate the rectangle of each child text node
-        var textNodeRects = [];
-        for (let i = 0; i < node.childNodes.length; ++i) {
-            let childNodeExt = node.childNodes[i].__pulsar_nodeExt;
-            if (childNodeExt && NodeOps.isText(childNodeExt.node)) {
-                // 'tv' is short for 'text node vision information'
-                textNodeRects[i] = childNodeExt.formatDOMRect();
-            }
-        }
-        if (textNodeRects.length > 0) {
-            viProps.textNodeRects = textNodeRects;
-        }
-
         _storeViData(node, viProps);
     }
 
@@ -182,6 +216,127 @@ __pulsar_NodeFeatureCalculator.prototype.tail = function(node, depth) {
     }
 
     delete node.__pulsar_nodeExt
+};
+
+/**
+ * Record a text node's `tvN` box on its parent element.
+ *
+ * tail() visits children before parents, so the parent cannot read a child's
+ * `__pulsar_nodeExt` (it is deleted when the child's own tail runs).  Writing
+ * the box to the parent's WeakMap entry here keeps the `tvN` payload and lets
+ * `TEXT_NODE_RECT` choose the measurement source:
+ *
+ * - "parent" (default): the parent-derived rect, as in 4.11.x
+ * - "range": the union of the text node's own line boxes in document space
+ *
+ * @param node {Node|Text} the text node being left
+ * @param nodeExt {__pulsar_NodeExt} its feature data
+ * @param config {Object} the runtime config
+ * */
+/**
+ * Decide whether a text node may contribute a `tvN` box, in document order.
+ *
+ * Collapsible whitespace is skipped before budgeting so indentation cannot
+ * consume the budget.  When a per-element or document-wide cap is reached the
+ * drop is counted on the parent, and the box is never measured.
+ *
+ * @param node {Text} the text node being entered
+ * @param config {Object} the runtime config
+ * @return {Boolean} true when the node may be measured and stored
+ * */
+__pulsar_NodeFeatureCalculator.prototype.grantTextNodeRect = function(node, config) {
+    let parent = node.parentElement;
+    if (!parent) {
+        return false;
+    }
+
+    // Non-HTML elements are serialized through outerHTML and never carry tvN.
+    if (parent.namespaceURI && parent.namespaceURI !== "http://www.w3.org/1999/xhtml") {
+        return false;
+    }
+
+    // Collapsible whitespace would only repeat the parent box: skip it before it
+    // can consume the budget.  Preformatted whitespace still has layout.
+    if (config.TEXT_NODE_RECT_SKIP_WHITESPACE !== false
+            && __pulsar_utils__.getTextContent(node).length === 0
+            && !_preservesWhitespace(parent)) {
+        return false;
+    }
+
+    let maxPerElement = _readTextNodeRectBudget(config.TEXT_NODE_RECT_MAX_PER_ELEMENT, 8);
+    let maxTotal = _readTextNodeRectBudget(config.TEXT_NODE_RECT_MAX_TOTAL, 0);
+
+    let counts = this._textNodeRectCounts;
+    let budget = counts.get(parent);
+    if (!budget) {
+        budget = {count: 0};
+        counts.set(parent, budget);
+    }
+
+    if ((maxPerElement > 0 && budget.count >= maxPerElement)
+            || (maxTotal > 0 && this._textNodeRectTotal >= maxTotal)) {
+        this.recordDroppedTextNodeRect(parent);
+        return false;
+    }
+
+    ++budget.count;
+    ++this._textNodeRectTotal;
+    return true;
+};
+
+/**
+ * Record a granted text node's `tvN` box on its parent element.
+ *
+ * tail() visits children before parents, so the parent cannot read a child's
+ * `__pulsar_nodeExt` (it is deleted when the child's own tail runs).  Writing
+ * the box to the parent's WeakMap entry here keeps the `tvN` payload and lets
+ * `TEXT_NODE_RECT` choose the measurement source:
+ *
+ * - "parent" (default): the parent-derived rect, as in 4.11.x
+ * - "range": the union of the text node's own line boxes in document space
+ *
+ * @param node {Node|Text} the text node being left
+ * @param nodeExt {__pulsar_NodeExt} its feature data
+ * @param config {Object} the runtime config
+ * */
+__pulsar_NodeFeatureCalculator.prototype.storeTextNodeRect = function(node, nodeExt, config) {
+    let parent = node.parentElement;
+    if (!parent) {
+        return;
+    }
+
+    let rect = (config.TEXT_NODE_RECT || "parent") === "range"
+        ? __pulsar_utils__.getTextNodeDocumentRect(node)
+        : nodeExt.rect;
+
+    // 'tv' is short for 'text node vision information'
+    let tv = __pulsar_utils__.formatDOMRect(rect);
+    if (!tv) {
+        return;
+    }
+
+    let index = Array.prototype.indexOf.call(parent.childNodes, node);
+    if (index < 0) {
+        return;
+    }
+
+    let parentViData = __pulsar_utils__._viDataMap.get(parent) || {};
+    // Each text child contributes one entry; keep the siblings already recorded.
+    let rects = parentViData.textNodeRects ? parentViData.textNodeRects.slice() : [];
+    rects[index] = tv;
+    _storeViData(parent, {textNodeRects: rects});
+};
+
+/**
+ * Record that one text-node box of the parent was dropped by the tvN budget, so
+ * consumers can tell missing boxes from zero-size ones.
+ *
+ * @param parent {Element} the parent element
+ * */
+__pulsar_NodeFeatureCalculator.prototype.recordDroppedTextNodeRect = function(parent) {
+    let parentViData = __pulsar_utils__._viDataMap.get(parent) || {};
+    let dropped = (parentViData.textNodeRectsDropped || 0) + 1;
+    _storeViData(parent, {textNodeRectsDropped: dropped});
 };
 
 /**

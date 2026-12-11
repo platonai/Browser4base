@@ -111,4 +111,43 @@ class DualWorldScriptLoaderTest {
         assertFalse(resources.contains("js/stealth.js"),
             "Isolated world should not include stealth.js")
     }
+
+    @Test
+        @DisplayName("test injected runtime contains the text node rect implementation")
+    fun testInjectedRuntimeContainsTextNodeRectImplementation() {
+        val js = loader.getIsolatedWorldJs()
+
+        assertTrue(js.contains("getTextNodeDocumentRect"),
+            "the isolated world must define the Range measurement helper")
+        assertTrue(js.contains("storeTextNodeRect"),
+            "the isolated world must record text node rects on their parents")
+        assertTrue(js.contains("\"TEXT_NODE_RECT\":\"parent\""),
+            "the isolated world must receive the default text node rect mode")
+        assertTrue(js.contains("\"ATTR_TEXT_NODE_VI_TRUNCATED\":\"tvt\""),
+            "the isolated world must know the truncation attribute")
+        assertTrue(js.contains("\"TEXT_NODE_RECT_MAX_PER_ELEMENT\":8"),
+            "the isolated world must cap the tvN count per element")
+        assertTrue(js.contains("\"TEXT_NODE_RECT_MAX_TOTAL\":0"),
+            "the isolated world must disable the document-wide cap by default")
+        assertTrue(js.contains("\"TEXT_NODE_RECT_SKIP_WHITESPACE\":true"),
+            "the isolated world must skip collapsible whitespace")
+    }
+
+    @Test
+        @DisplayName("test TEXT_NODE_RECT defaults to parent and can be overridden")
+    fun testTextNodeRectConfiguration() {
+        val defaultJs = loader.getIsolatedWorldJs()
+        assertTrue(defaultJs.contains("\"TEXT_NODE_RECT\":\"parent\""),
+            "TEXT_NODE_RECT should default to parent")
+
+        try {
+            DualWorldScriptLoader.addInitParameter("TEXT_NODE_RECT", "range")
+            val rangeJs = BrowserSettings(config).dualWorldScriptLoader.getIsolatedWorldJs()
+            assertTrue(rangeJs.contains("\"TEXT_NODE_RECT\":\"range\""),
+                "addInitParameter should override the default before the loader is created")
+        } finally {
+            // The init parameters are process-wide: restore the default for other tests.
+            DualWorldScriptLoader.addInitParameter("TEXT_NODE_RECT", "parent")
+        }
+    }
 }

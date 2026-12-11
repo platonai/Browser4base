@@ -73,9 +73,14 @@ function loadScript(filename) {
             ATTR_ELEMENT_NODE_VI: 'vi',
             ATTR_ELEMENT_NODE_DATA: '',
             ATTR_TEXT_NODE_VI: 'tv',
+            ATTR_TEXT_NODE_VI_TRUNCATED: 'tvt',
             ATTR_DEBUG: '_d',
             debug: 0,
             VI_COMPRESSION: 'none',
+            TEXT_NODE_RECT: 'parent',
+            TEXT_NODE_RECT_MAX_PER_ELEMENT: 8,
+            TEXT_NODE_RECT_MAX_TOTAL: 0,
+            TEXT_NODE_RECT_SKIP_WHITESPACE: true,
         };
     }
 
@@ -137,9 +142,14 @@ function ensureConfig() {
         ATTR_ELEMENT_NODE_VI: 'vi',
         ATTR_ELEMENT_NODE_DATA: '',
         ATTR_TEXT_NODE_VI: 'tv',
+        ATTR_TEXT_NODE_VI_TRUNCATED: 'tvt',
         ATTR_DEBUG: '_d',
         debug: 0,
         VI_COMPRESSION: 'none',
+        TEXT_NODE_RECT: 'parent',
+        TEXT_NODE_RECT_MAX_PER_ELEMENT: 8,
+        TEXT_NODE_RECT_MAX_TOTAL: 0,
+        TEXT_NODE_RECT_SKIP_WHITESPACE: true,
     };
     return window.__pulsar_CONFIGS;
 }
