@@ -14,7 +14,9 @@ import ai.platon.pulsar.api.model.WebDriverException
 import ai.platon.pulsar.api.model.WebDriverUnavailableException
 import ai.platon.pulsar.api.model.NodeRef
 import ai.platon.pulsar.common.*
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
@@ -159,6 +161,12 @@ class RobustRPC(
                 )
             }
 
+        // A cancelled caller (e.g. the per-call 2 s timeout in currentUrl()/title()) must
+        // not be retried or converted into a driver error: rethrow the cancellation so
+        // withTimeoutOrNull() can degrade gracefully instead of surfacing a
+        // WebDriverUnavailableException caused by the cancellation itself.
+        currentCoroutineContext().ensureActive()
+
         // If quick check fails, the driver is likely dead, no need to retry
         var i = 1
         while (result.isFailure && i++ < maxRetry && driver.quickCheckHealthy().isOK) {
@@ -179,7 +187,10 @@ class RobustRPC(
             delay(200.milliseconds)
             result = runCatching { invokeDeferred0(action, url, block) }
                 .onFailure { logger.warn("Exception to execute action: [$action], retrying $i/$maxRetry times", it) }
+            currentCoroutineContext().ensureActive()
         }
+
+        currentCoroutineContext().ensureActive()
 
         return if (driver.quickCheckHealthy(action).isOK) {
             result.getOrElse {

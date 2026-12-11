@@ -164,6 +164,10 @@ class ExtensionChromeService(
         return devTools
     }
 
+    override fun discardDevTools(tab: BrowserTab) {
+        devToolsServices.remove(tab.id)?.runCatching { close() }
+    }
+
     // ------------------------------------------------------------------
     // Incoming message routing
     // ------------------------------------------------------------------

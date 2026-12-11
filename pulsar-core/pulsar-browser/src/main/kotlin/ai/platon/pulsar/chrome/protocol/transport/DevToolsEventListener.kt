@@ -127,6 +127,10 @@ internal class ChromeImpl(
         return remoteDevTools.computeIfAbsent(tab.id) { createDevTools0(version, tab, config) }
     }
 
+    override fun discardDevTools(tab: BrowserTab) {
+        remoteDevTools.remove(tab.id)?.runCatching { close() }
+    }
+
     override fun canConnect(): Boolean {
         val url = URI.create("http://$host:$port").toURL()
         return NetUtil.testHttpNetwork(url)

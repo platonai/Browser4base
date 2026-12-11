@@ -62,6 +62,16 @@ interface ChromeService : AutoCloseable {
     @Throws(ChromeServiceException::class)
     fun createDevTools(tab: BrowserTab, config: DevToolsConfig = DevToolsConfig()): ChromeDevToolsService
 
+    /**
+     * Drops any devtools client cached for [tab] so the next [createDevTools] builds a
+     * fresh connection instead of handing the closed one back.
+     *
+     * Called when a recovered target's per-target WebSocket turns out to be dead: the
+     * client was already closed, but implementations cache it by tab id (and recovery
+     * retries the tab after a backoff).
+     */
+    fun discardDevTools(tab: BrowserTab) {}
+
     // Compatibility
     @Throws(ChromeServiceException::class)
     fun createDevToolsService(tab: BrowserTab): ChromeDevToolsService = createDevTools(tab, DevToolsConfig())

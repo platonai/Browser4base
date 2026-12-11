@@ -22,6 +22,7 @@ import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_REUSE_RECOVERED_DR
 import ai.platon.pulsar.common.urls.URLUtils
 import ai.platon.pulsar.common.warnForClose
 import ai.platon.pulsar.common.warnInterruptible
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -30,6 +31,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
 import java.time.Duration
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 class PulsarBrowser(
@@ -39,18 +41,49 @@ class PulsarBrowser(
     private val launcher: ChromeLauncher?
 ) : AbstractBrowser(id, settings) {
 
+    companion object {
+        /**
+         * How long a recovered page target has to answer `Page.getFrameTree`
+         * ([BrowserProtocol.isPageAlive]). A live tab answers in milliseconds; this is
+         * a liveness probe, not a page-load wait.
+         */
+        internal val PAGE_PROBE_TIMEOUT: Duration = Duration.ofMillis(1_000)
+
+        /**
+         * Backoff before the first retry of a target whose probe timed out. It doubles
+         * on every consecutive failure so a genuinely dead tab stops costing a probe
+         * on every recovery round, while a tab that merely missed one probe under load
+         * is retried soon.
+         */
+        internal val PAGE_PROBE_BACKOFF_BASE: Duration = Duration.ofSeconds(1)
+
+        /** Upper bound of the probe backoff: a dead tab is still retried once a minute. */
+        internal val PAGE_PROBE_BACKOFF_MAX: Duration = Duration.ofSeconds(60)
+    }
+
     private val logger = LoggerFactory.getLogger(PulsarBrowser::class.java)
 
     private val closed = AtomicBoolean()
 
     /**
-     * Tab ids that failed the per-target-WebSocket health check during
-     * unmanaged-page recovery. Once dead, a Chrome page target does not
-     * recover in practice, so we remember it to avoid re-probing on every
-     * subsequent recover() cycle (each probe costs a full health-check
-     * timeout). The set is bounded by Chrome's max tab count (~20k).
+     * [AbstractBrowser] keeps its own private `closed` flag, and [PulsarBrowser.close] never
+     * delegates to `super.close()`, so the inherited [isClosed] would stay false forever.
+     * Expose this instance's flag instead — [isClosed] guards the recovery path.
      */
-    private val failedRecoveredTabIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    override val isClosed get() = closed.get()
+
+    /**
+     * Health-probe bookkeeping for unmanaged page targets recovered after `attach --cdp`.
+     *
+     * A failed probe is **not** permanent: Chrome can be busy (background throttling,
+     * machine load) and answer `Page.getFrameTree` a moment later, so the target is
+     * retried after an exponential backoff instead of being blacklisted forever.
+     * Entries only live while Chrome still reports the tab — every recovery round prunes
+     * the ones that disappeared.
+     */
+    private data class ProbeFailure(val consecutiveFailures: Int, val nextProbeAt: Instant)
+
+    private val probeFailures = ConcurrentHashMap<String, ProbeFailure>()
 
     private val toolsConfig = DevToolsConfig()
 
@@ -215,7 +248,7 @@ class PulsarBrowser(
      * extension-attached browser) and only the driver scaffolding is needed.
      */
     fun newDriverForTab(tab: BrowserTab): PulsarWebDriver {
-        return newDriverIfAbsent(tab, false)
+        return newDriverIfAbsent(tab)
             ?: throw WebDriverException("newDriverForTab: failed to create driver for tab ${tab.url}")
     }
 
@@ -225,7 +258,7 @@ class PulsarBrowser(
         try {
             // In chrome every tab is a separate process
             val chromeTab = createTab(url)
-            val driver = newDriverIfAbsent(chromeTab, false)
+            val driver = newDriverIfAbsent(chromeTab)
                 ?: throw WebDriverException("newDriver: failed to create driver for tab $url")
             // driver is newly created
             return driver
@@ -293,23 +326,23 @@ class PulsarBrowser(
     /**
      * Create a new driver and add it to the driver tree.
      * */
-    private fun newDriverIfAbsent(chromeTab: BrowserTab, recovered: Boolean): PulsarWebDriver? {
+    private fun newDriverIfAbsent(chromeTab: BrowserTab): PulsarWebDriver? {
         // a Chrome tab id is like 'AE740895CB3F63220C3A3C751EF1F6E4'
         val uniqueID = chromeTab.id
-        var driver = mutableDrivers[uniqueID]
-        if (driver is PulsarWebDriver) {
-            return driver
+        val existing = mutableDrivers[uniqueID]
+        if (existing is PulsarWebDriver) {
+            return existing
         }
 
-        driver = doNewDriver(chromeTab, recovered) ?: return null
+        val driver = doNewDriver(chromeTab) ?: return null
 
         addToDriverTree(driver)
 
         return driver
     }
 
-    private fun doNewDriver(chromeTab: BrowserTab, recovered: Boolean): PulsarWebDriver? {
-        if (!recovered && reuseRecoveredDriver) {
+    private fun doNewDriver(chromeTab: BrowserTab): PulsarWebDriver? {
+        if (reuseRecoveredDriver) {
             val driver = mutableRecoveredDrivers.values.firstOrNull { it is PulsarWebDriver && !it.isReused }
             if (driver is PulsarWebDriver) {
                 driver.isReused = true
@@ -324,42 +357,78 @@ class PulsarBrowser(
         val browserProtocol = BrowserProtocol.create(devTools)
         val driver = PulsarWebDriver(uniqueID, chromeTab, browserProtocol, this)
 
-        // Validate per-target WebSocket before registering recovered drivers.
-        // After attach --cdp, Chrome may report page targets whose per-target WS
-        // accepts the WebSocket handshake but never dispatches CDP commands to
-        // the renderer process. A 1 s Page.getFrameTree ping tells us whether
-        // the target is actually usable; a dead tab is skipped here so it
-        // never enters the drivers map and cannot hang callers upstream.
-        //
-        // The result is cached in failedRecoveredTabIds — once a per-target WS
-        // fails a live ping, Chrome almost never revives it, so we avoid
-        // re-probing on every subsequent maintain() cycle (otherwise N dead
-        // tabs × 1 s on every maintain() is a growing waste).
-        if (recovered) {
-            val alive = runCatching {
-                runBlocking {
-                    withTimeoutOrNull(1_000L) { browserProtocol.isPageAlive() } ?: false
-                }
-            }.getOrDefault(false)
+        registerDriver(chromeTab, driver, recovered = false)
 
-            if (!alive) {
-                failedRecoveredTabIds.add(chromeTab.id)
-                logger.warn(
-                    "Skip recovered driver for tab {} — per-target WebSocket not responding",
-                    chromeTab.url
-                )
-                // Close the per-target WebSocket directly — DO NOT call
-                // driver.close(), which runs stop() → navigate(about:blank)
-                // over the same dead WS and can block for the transport-level
-                // timeout (~30s). At this point the driver has not navigated
-                // or enabled any CDP domains yet, so tearing down the transport
-                // alone is sufficient; the PulsarWebDriver object becomes
-                // garbage and carries no close-time side effects.
-                runCatching { browserProtocol.close() }
-                return null
-            }
+        return driver
+    }
+
+    /**
+     * Create and register a driver for an unmanaged tab, but only when the tab's
+     * per-target WebSocket answers a real CDP command.
+     *
+     * After `attach --cdp`, Chrome may report page targets whose per-target WS accepts
+     * the WebSocket handshake but never dispatches CDP commands to the renderer
+     * process. A [PAGE_PROBE_TIMEOUT]-bounded `Page.getFrameTree` ping tells whether
+     * the target is usable; a dead tab is skipped here so it never enters the drivers
+     * map and cannot hang callers upstream.
+     *
+     * Failures are recorded in [probeFailures] and retried with an exponential
+     * backoff: background throttling or heavy load can make a live tab miss one
+     * probe, so a single timeout must not blacklist the tab forever.
+     */
+    private suspend fun newRecoveredDriverIfAbsent(chromeTab: BrowserTab): PulsarWebDriver? {
+        val uniqueID = chromeTab.id
+        val existing = mutableDrivers[uniqueID]
+        if (existing is PulsarWebDriver) {
+            return existing
         }
 
+        val browserProtocol = BrowserProtocol.create(createDevTools(chromeTab, toolsConfig))
+        val driver = PulsarWebDriver(uniqueID, chromeTab, browserProtocol, this)
+
+        val alive = runCatching {
+            withTimeoutOrNull(PAGE_PROBE_TIMEOUT.toMillis()) { browserProtocol.isPageAlive() } ?: false
+        }.getOrDefault(false)
+
+        // The browser may have been closed while the probe was in flight: never write a
+        // driver for a closed browser back into the maps.
+        if (isClosed) {
+            runCatching { browserProtocol.close() }
+            runCatching { chrome.discardDevTools(chromeTab) }
+            return null
+        }
+
+        if (!alive) {
+            recordProbeFailure(uniqueID)
+            logger.warn(
+                "Skip recovered driver for tab {} — per-target WebSocket not responding",
+                chromeTab.url
+            )
+            // Close the per-target WebSocket directly — DO NOT call driver.close(),
+            // which runs stop() → navigate(about:blank) over the same dead WS and can
+            // block for the transport-level timeout (~30s). At this point the driver has
+            // not navigated or enabled any CDP domains yet, so tearing down the transport
+            // alone is sufficient; the PulsarWebDriver object becomes garbage and carries
+            // no close-time side effects.
+            //
+            // The client is also dropped from the browser's per-tab devtools cache: the
+            // tab is retried after the backoff, and createDevTools() would otherwise hand
+            // back the closed client instead of opening a fresh connection.
+            runCatching { browserProtocol.close() }
+            runCatching { chrome.discardDevTools(chromeTab) }
+            return null
+        }
+
+        probeFailures.remove(uniqueID)
+        registerDriver(chromeTab, driver, recovered = true)
+        // Same linkage as newDriverIfAbsent(): a recovered child must know its opener and
+        // the opener must list it in outgoingPages, or page-tree navigation loses the tab.
+        addToDriverTree(driver)
+
+        return driver
+    }
+
+    private fun registerDriver(chromeTab: BrowserTab, driver: PulsarWebDriver, recovered: Boolean) {
         mutableDrivers[chromeTab.id] = driver
 
         // Post-construction hook: the driver now exists, so per-driver tuning (and the
@@ -372,8 +441,6 @@ class PulsarBrowser(
             driver.isRecovered = true
             mutableRecoveredDrivers[chromeTab.id] = driver
         }
-
-        return driver
     }
 
     private fun addToDriverTree(driver: WebDriver) {
@@ -419,17 +486,87 @@ class PulsarBrowser(
     @Throws(WebDriverException::class)
     private fun recoverUnmanagedPages0() {
         val tabs = listTabs()
-        // the tab id is the key of the driver in drivers
-        tabs.filter { it.id !in drivers.keys } // it is not created yet
-            .filter { it.id !in failedRecoveredTabIds } // known-dead from prior probe
+        // Chrome no longer reports a pruned tab, so its probe history is meaningless
+        // (and target ids are reused).
+        pruneProbeFailures(tabs)
+
+        val now = Instant.now()
+        val candidates = tabs
+            .filter { it.id !in drivers.keys } // it is not created yet
+            .filter { isProbeDue(it.id, now) } // a recently dead target is backing off
             .filter { it.isPageType() } // handler HTML document only
             .filter { URLUtils.isStandard(it.url) } // make sure the url is correct
-            .forEach { tab ->
-                // create a new driver and associate it with the tab
-                val driver = newDriverIfAbsent(tab, true) ?: return@forEach
+
+        if (candidates.isEmpty()) {
+            return
+        }
+
+        // One blocking scope for the whole round: each candidate costs at most
+        // PAGE_PROBE_TIMEOUT, but the recovery thread is entered once instead of
+        // nesting a runBlocking per tab.
+        runBlocking {
+            for (tab in candidates) {
+                if (isClosed) {
+                    break
+                }
+                // One broken tab must not abort the round: createDevTools() throws
+                // WebDriverException for e.g. a vanished target, which would otherwise
+                // discard every remaining candidate of this pass. Only Exception is
+                // caught here — Errors and coroutine cancellation must propagate.
+                // CancellationException is a subtype of Exception (typealias of
+                // java.util.concurrent.CancellationException, an IllegalStateException),
+                // hence the explicit rethrow in front of the generic branch.
+                val driver = try {
+                    newRecoveredDriverIfAbsent(tab)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logger.warn("Failed to recover tab, skipping it | {} | {}", tab.url, e.message)
+                    null
+                } ?: continue
                 reportNewDriver(tab, driver)
             }
+        }
     }
+
+    /**
+     * Forget probe history for tabs Chrome no longer reports. Without this the map would
+     * grow for the life of the browser (target ids come and go with every new tab).
+     */
+    private fun pruneProbeFailures(tabs: Array<BrowserTab>) {
+        if (probeFailures.isEmpty()) {
+            return
+        }
+        val liveTabIds = tabs.mapTo(HashSet()) { it.id }
+        probeFailures.keys.retainAll(liveTabIds)
+    }
+
+    private fun isProbeDue(tabId: String, now: Instant): Boolean {
+        val failure = probeFailures[tabId] ?: return true
+        return now >= failure.nextProbeAt
+    }
+
+    private fun recordProbeFailure(tabId: String) {
+        probeFailures.compute(tabId) { _, previous ->
+            val failures = (previous?.consecutiveFailures ?: 0) + 1
+            ProbeFailure(failures, Instant.now() + probeBackoff(failures))
+        }
+    }
+
+    private fun probeBackoff(consecutiveFailures: Int): Duration {
+        var backoff = PAGE_PROBE_BACKOFF_BASE
+        repeat((consecutiveFailures - 1).coerceIn(0, 16)) {
+            backoff = backoff.multipliedBy(2)
+        }
+        return if (backoff > PAGE_PROBE_BACKOFF_MAX) PAGE_PROBE_BACKOFF_MAX else backoff
+    }
+
+    /**
+     * Consecutive failed probes recorded for [tabId]; 0 when the target is unknown,
+     * healthy, or has been pruned. Exposed for tests.
+     */
+    internal fun consecutiveProbeFailures(tabId: String): Int =
+        probeFailures[tabId]?.consecutiveFailures ?: 0
 
     private fun reportNewDriver(tab: BrowserTab, driver: WebDriver) {
         val parentId = tab.parentId
@@ -471,9 +608,18 @@ class PulsarBrowser(
     private fun doClose() {
         closeDrivers()
 
-        // if all drivers are closed, it means that all the tabs are closed and so the browser is closed.
-        // but, we may not hold all the open tabs, so we still need close the chrome explicitly.
-        // it's safe to close the browser multiple times and even if the remote browser is already closed.
+        // Closing drivers does NOT imply closing tabs.  [close] flips this instance's
+        // `closed` flag before calling doClose(), and [isClosed] is bound to that flag, so
+        // `isActive` is already false while drivers are torn down.  [destroyDriver] →
+        // [closeTab] therefore returns early instead of issuing `Target.closeTarget`.
+        //
+        // That is the expected new behavior: in attach mode (WebSocketChromeImpl /
+        // ChromeImpl(port), no launcher) the tabs belong to the user's browser, and
+        // closing a Browser4 session must leave them open.  A managed browser is still
+        // terminated below through `launcher.close()`, which takes its tabs with it.
+        //
+        // The remote browser may be closed by someone else at any time, so closing it is
+        // idempotent and safe to repeat even when the endpoint is already gone.
         chrome.close()
 
         // if the browser is closed, it means the launcher is also closed.
@@ -487,12 +633,16 @@ class PulsarBrowser(
     }
 
     private fun closeDrivers() {
+        // Probe state belongs to this browser instance and must never outlive it — do this
+        // before the early return below, since a browser whose only tabs were dead has no
+        // drivers to close but still holds probe history.
+        probeFailures.clear()
+
         val dyingDrivers = drivers.toList().ifEmpty { return@closeDrivers }
 
         mutableRecoveredDrivers.clear()
         mutableReusedDrivers.clear()
         mutableDrivers.clear()
-        failedRecoveredTabIds.clear()
 
         logger.info("Closing browser with {} drivers/devtools ... | {}", dyingDrivers.size, id.contextDir.toUri())
 

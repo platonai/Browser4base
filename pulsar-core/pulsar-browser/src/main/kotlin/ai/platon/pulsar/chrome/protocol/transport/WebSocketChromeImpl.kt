@@ -218,6 +218,10 @@ internal class WebSocketChromeImpl(
         return remoteDevTools.computeIfAbsent(tab.id) { createDevTools0(tab, config) }
     }
 
+    override fun discardDevTools(tab: BrowserTab) {
+        remoteDevTools.remove(tab.id)?.runCatching { close() }
+    }
+
     override fun close() {
         if (!closed.compareAndSet(false, true)) {
             return
