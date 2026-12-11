@@ -624,7 +624,17 @@ class Keyboard(private val bp: BrowserProtocol) {
      * identity; they are still inserted so that [type] keeps working for them.
      */
     private suspend fun typePrintableChar(char: Char, holdMillis: Long = 0) {
-        val baseKey = runCatching { createVirtualKeyForSingleKeyString(char.toString()) }.getOrNull()
+        val shiftHeld = pressedModifiers.contains("Shift")
+        // Uppercase letters and shifted punctuation are produced by holding Shift
+        // while pressing a physical base key; the key event must say so too.
+        val requiresShift = char.isUpperCase() || char in SHIFTED_CHARACTER_BASE_KEYS
+
+        val baseKeyString = when {
+            char.isUpperCase() -> char.lowercaseChar().toString()
+            char in SHIFTED_CHARACTER_BASE_KEYS -> SHIFTED_CHARACTER_BASE_KEYS.getValue(char)
+            else -> char.toString()
+        }
+        val baseKey = runCatching { createVirtualKeyForSingleKeyString(baseKeyString) }.getOrNull()
         if (baseKey == null) {
             bp.insertText(char.toString())
             return
@@ -633,20 +643,54 @@ class Keyboard(private val bp: BrowserProtocol) {
         // The single-character layout entries ("a", "1", ...) do not carry `shifted`,
         // so a held Shift must be resolved through the code-keyed entry. Without this,
         // keyDown("Shift") + type("a") would insert "a" and report key = "a".
-        val key = if (pressedModifiers.contains("Shift")) {
-            VirtualKeyboard.KEYBOARD_LAYOUT[baseKey.code]?.shifted ?: baseKey
-        } else {
-            baseKey
-        }
+        val shifted = VirtualKeyboard.KEYBOARD_LAYOUT[baseKey.code]?.shifted
+        val typedChar = if (shiftHeld && shifted != null) shifted.key else char.toString()
 
-        down(key.copy(text = ""))
+        // Report the character that is actually produced ("A", "!") rather than the
+        // physical base key ("a", "1"), and carry the Shift modifier bit so the page
+        // sees shiftKey = true — matching a real keyboard.
+        val key = if (shiftHeld || requiresShift) baseKey.copy(key = typedChar) else baseKey
+
+        val pressShift = requiresShift && !shiftHeld
+        val shiftKey = if (pressShift) createVirtualKeyForSingleKeyString("Shift") else null
+
+        // Pressing Shift is part of the guarded region: down() records the modifier
+        // *before* dispatching, so a failing dispatch would otherwise leave Shift in
+        // pressedModifiers and turn every later character into its uppercase form.
+        var shiftDown = false
+        var baseDown = false
         try {
-            bp.insertText(key.key)
+            if (shiftKey != null) {
+                down(shiftKey)
+                shiftDown = true
+            }
+            down(key.copy(text = ""))
+            baseDown = true
+            bp.insertText(typedChar)
             if (holdMillis > 0) {
                 delay(holdMillis.milliseconds)
             }
         } finally {
-            up(key)
+            // Release the base key before Shift, as a real keyboard does. Keys that never
+            // went down only need their pressed-state rolled back.
+            try {
+                if (baseDown) up(key) else rollbackPressedState(key)
+            } finally {
+                if (shiftKey != null) {
+                    if (shiftDown) up(shiftKey) else rollbackPressedState(shiftKey)
+                }
+            }
+        }
+    }
+
+    /**
+     * Undoes the pressed-state bookkeeping of a [down] that failed before its key event
+     * reached the browser, so a failed dispatch cannot leave a modifier stuck.
+     */
+    private fun rollbackPressedState(key: VirtualKey) {
+        pressedKeys.remove(key.code)
+        if (key.isModifier) {
+            pressedModifiers.remove(key.key)
         }
     }
 
@@ -668,12 +712,9 @@ class Keyboard(private val bp: BrowserProtocol) {
 
         if (keyString.length == 1) {
             val char = keyString.single()
-            if (char.isUpperCase() || char in SHIFTED_CHARACTER_BASE_KEYS) {
-                pressShiftedPrintableChar(char, delayMillis)
-                return
-            }
-            // The character is inserted through Input.insertText; see typePrintableChar
-            // for why the keyDown must not carry the text itself.
+            // Uppercase letters and shifted punctuation need the simulated Shift as well.
+            // They share the single insertion path of type() so both entry points fail
+            // and degrade identically (see typePrintableChar).
             if (!Character.isISOControl(char)) {
                 typePrintableChar(char, delayMillis.coerceAtLeast(60))
                 return
@@ -698,53 +739,6 @@ class Keyboard(private val bp: BrowserProtocol) {
 
         for (i in tokens.size - 2 downTo 0) {
             up(tokens[i])
-        }
-    }
-
-    private suspend fun pressShiftedPrintableChar(char: Char, delayMillis: Long) {
-        val baseKey = when {
-            char.isUpperCase() -> char.lowercaseChar().toString()
-            else -> SHIFTED_CHARACTER_BASE_KEYS[char]
-        } ?: throw IllegalArgumentException("Unknown shifted key: >$char<")
-
-        val baseVirtualKey = VirtualKeyboard.KEYBOARD_LAYOUT[baseKey]
-            ?: throw IllegalArgumentException("Unknown base key for shifted key: >$char<")
-        val shiftKey = createVirtualKeyForSingleKeyString("Shift")
-
-        down(shiftKey)
-        try {
-            val autoRepeat = pressedKeys.contains(baseVirtualKey.code)
-            pressedKeys.add(baseVirtualKey.code)
-            // Dispatch keyDown/up without text fields so that the browser does
-            // not auto-insert the character from the key event.  Text insertion
-            // is handled explicitly via Input.insertText below, which is the
-            // same mechanism Keyboard.type() uses.  Setting text/unmodifiedText
-            // on the keyDown event together with insertText causes double-insert
-            // in Docker headless Chrome (observed in CI, 2026-07-18).
-            bp.dispatchKeyEvent(
-                type = DispatchKeyEventType.KEY_DOWN,
-                modifiers = toModifiersMask(pressedModifiers),
-                windowsVirtualKeyCode = baseVirtualKey.keyCodeWithoutLocation,
-                code = baseVirtualKey.code,
-                key = "$char",
-                location = baseVirtualKey.location,
-                isKeypad = baseVirtualKey.location == KEYPAD_LOCATION,
-                autoRepeat = autoRepeat,
-                commands = emptyList(),
-            )
-            bp.insertText("$char")
-            delay(delayMillis.coerceAtLeast(60).milliseconds)
-            bp.dispatchKeyEvent(
-                type = DispatchKeyEventType.KEY_UP,
-                modifiers = toModifiersMask(pressedModifiers),
-                windowsVirtualKeyCode = baseVirtualKey.keyCodeWithoutLocation,
-                code = baseVirtualKey.code,
-                key = "$char",
-                location = baseVirtualKey.location,
-            )
-        } finally {
-            pressedKeys.remove(baseVirtualKey.code)
-            up(shiftKey)
         }
     }
 

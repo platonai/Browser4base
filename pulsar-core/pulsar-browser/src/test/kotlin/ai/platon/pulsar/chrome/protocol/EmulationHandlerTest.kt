@@ -6,6 +6,7 @@ import ai.platon.cdt.kt.protocol.types.dom.BoxModel
 import ai.platon.cdt.kt.protocol.types.input.DispatchKeyEventType
 import ai.platon.cdt.kt.protocol.types.page.LayoutMetrics
 import ai.platon.pulsar.common.math.geometric.PointD
+import ai.platon.pulsar.chrome.util.ChromeDriverException
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
@@ -594,6 +595,72 @@ class EmulationHandlerTest {
 
             verify(bp, never()).insertText(any())
         }
+
+        @Test
+        @DisplayName("type uppercase letter holds Shift and reports key=A with shiftKey=true")
+        fun typeUppercaseLetterReportsShiftedKey() = runBlocking {
+            // Regression for issue #17: type("A") used to dispatch KeyA with
+            // key="A" but modifiers=0, so the page saw shiftKey=false.
+            keyboard.type("A", delayMillis = 0)
+
+            val inOrder = inOrder(bp)
+            // Shift is pressed first, so its own keydown carries the Shift bit.
+            inOrder.verify(bp).dispatchKeyEvent(
+                eq(DispatchKeyEventType.RAW_KEY_DOWN),
+                eq(8), eq(16), eq("ShiftLeft"), anyOrNull(), eq("Shift"),
+                eq(""), eq(""), anyOrNull(), anyOrNull(), anyOrNull()
+            )
+            // The base physical key KeyA is down while Shift is held.
+            inOrder.verify(bp).dispatchKeyEvent(
+                eq(DispatchKeyEventType.RAW_KEY_DOWN),
+                eq(8), eq(65), eq("KeyA"), anyOrNull(), eq("A"),
+                eq(""), eq(""), anyOrNull(), anyOrNull(), anyOrNull()
+            )
+            inOrder.verify(bp).insertText("A")
+            // The base key is released before Shift, still with the Shift bit.
+            inOrder.verify(bp).dispatchKeyEvent(
+                eq(DispatchKeyEventType.KEY_UP),
+                eq(8), eq(65), eq("KeyA"), anyOrNull(), eq("A"),
+                anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull()
+            )
+            inOrder.verify(bp).dispatchKeyEvent(
+                eq(DispatchKeyEventType.KEY_UP),
+                eq(0), eq(16), eq("ShiftLeft"), anyOrNull(), eq("Shift"),
+                anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull()
+            )
+            verify(bp, never()).insertText("a")
+        }
+
+        @Test
+        @DisplayName("type shifted punctuation holds Shift and reports the shifted key")
+        fun typeShiftedPunctuationReportsShiftedKey() = runBlocking {
+            // "!" is the shifted character of Digit1; the event must report
+            // key="!" and shiftKey=true, not key="1" with shiftKey=false.
+            keyboard.type("!", delayMillis = 0)
+
+            verify(bp).dispatchKeyEvent(
+                eq(DispatchKeyEventType.RAW_KEY_DOWN),
+                eq(8), eq(49), eq("Digit1"), anyOrNull(), eq("!"),
+                eq(""), eq(""), anyOrNull(), anyOrNull(), anyOrNull()
+            )
+            verify(bp, times(1)).insertText("!")
+            verify(bp, never()).insertText("1")
+        }
+
+        @Test
+        @DisplayName("type does not leak the simulated Shift into the next character")
+        fun typeUppercaseDoesNotLeakShift() = runBlocking {
+            keyboard.type("Aa", delayMillis = 0)
+
+            // The second character is lowercase and must carry no modifiers.
+            verify(bp).dispatchKeyEvent(
+                eq(DispatchKeyEventType.RAW_KEY_DOWN),
+                eq(0), eq(65), eq("KeyA"), anyOrNull(), eq("a"),
+                eq(""), eq(""), anyOrNull(), anyOrNull(), anyOrNull()
+            )
+            verify(bp, times(1)).insertText("A")
+            verify(bp, times(1)).insertText("a")
+        }
     }
 
     // =========================================================================
@@ -648,7 +715,7 @@ class EmulationHandlerTest {
 
             // Shift down, base-key down, base-key up, Shift up (4 key events).
             // The key events intentionally carry null text fields — character
-            // insertion goes through Input.insertText (see pressShiftedPrintableChar),
+            // insertion goes through Input.insertText (see typePrintableChar),
             // so nullable argument matchers are required here.
             verify(bp, atLeast(4)).dispatchKeyEvent(any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull())
             verify(bp).insertText("A")
@@ -801,6 +868,43 @@ class EmulationHandlerTest {
 
             // Should not throw — boundingBox returns null, getInteractPoint falls back to quad center
             emulationHandler.click(node, 1, position = "center", delayMillis = 0)
+        }
+    }
+
+    // =========================================================================
+    // Keyboard — Shift failure recovery
+    // =========================================================================
+
+    @Nested
+    @DisplayName("Keyboard Shift failure recovery")
+    inner class KeyboardShiftFailureRecovery {
+
+        @Test
+        @DisplayName("a failed Shift keyDown does not leave Shift stuck")
+        fun failedShiftKeyDownDoesNotLeakModifier() = runBlocking {
+            // down() records the modifier before dispatching; if the dispatch fails and
+            // Shift is not rolled back, every later lowercase character is typed as its
+            // uppercase form.
+            doThrow(ChromeDriverException("dispatch failed")).whenever(bp).dispatchKeyEvent(
+                any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+                anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull()
+            )
+
+            assertThrows(ChromeDriverException::class.java) {
+                runBlocking { keyboard.type("A", delayMillis = 0) }
+            }
+
+            Mockito.reset(bp)
+            keyboard.type("a", delayMillis = 0)
+
+            // modifiers must be 0 and the key must be "a": a leaked Shift would produce
+            // key "A" with the Shift bit (8) set.
+            verify(bp).dispatchKeyEvent(
+                eq(DispatchKeyEventType.RAW_KEY_DOWN),
+                eq(0), anyOrNull(), anyOrNull(), anyOrNull(), eq("a"),
+                eq(""), eq(""), anyOrNull(), anyOrNull(), anyOrNull()
+            )
+            verify(bp).insertText("a")
         }
     }
 }
