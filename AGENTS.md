@@ -392,7 +392,7 @@ Both require an authenticated `gh` CLI and `pwsh` (PowerShell Core).
 - **Main branch**: `main`
 - **Current branch**: `4.9.x` (version-specific development)
 - **Commit format**: Conventional commits — `feat:`, `fix:`, `chore:`, `test:`, `docs:`
-- **Co-author commits** with: `Co-Authored-By: Claude <noreply@anthropic.com>`
+- **No AI co-author trailers**: Do not add `Co-Authored-By: Claude`, `Claude <noreply@anthropic.com>`, or any Claude/AI attribution trailer to commit messages. Keep the commit message to a plain description of the change.
 - **Don't commit**: `settings.local.json`, `application-private.*`, `target/`, `.idea/` (all in `.gitignore`)
 
 ---
