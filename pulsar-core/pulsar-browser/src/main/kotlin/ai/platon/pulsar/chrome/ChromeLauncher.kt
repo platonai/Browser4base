@@ -33,10 +33,18 @@ import kotlin.io.path.notExists
 /**
  * The chrome launcher
  * */
-class ChromeLauncher constructor(
+class ChromeLauncher @JvmOverloads constructor(
     val userDataDir: Path = AppPaths.CONTEXT_DEFAULT_DIR.resolve("chrome"),
     val options: LauncherOptions = LauncherOptions(),
-    private val shutdownHookRegistry: ShutdownHookRegistry = RuntimeShutdownHookRegistry()
+    private val shutdownHookRegistry: ShutdownHookRegistry = RuntimeShutdownHookRegistry(),
+    /**
+     * Opens every CDP socket of the launched browser.
+     *
+     * The engine-aware seam passes a factory that applies that engine's CDP compatibility patch,
+     * so a launched engine carries the same repairs as an attached one. The default opens plain
+     * WebSockets, i.e. the historical behavior.
+     */
+    internal val transportFactory: TransportFactory = KtorTransportFactory,
 ) : AutoCloseable {
 
     companion object {
@@ -332,9 +340,7 @@ class ChromeLauncher constructor(
             if (existingPort > 0) {
                 logger.info("Found existing Chrome process on port: {} for userDataDir: {}", existingPort, userDataDir)
                 // logger.info("Reusing existing Chrome process feature is disabled temporarily")
-                return@withUserDataDirLock ChromeImpl(
-                    existingPort
-                )
+                return@withUserDataDirLock chromeService(existingPort)
             }
 
             // Attempt to prepare the user data directory
@@ -377,9 +383,19 @@ class ChromeLauncher constructor(
             generateLaunchReport(chromeBinaryPath, options, port, launchDuration)
 
             // Return a new instance of ChromeImpl initialized with port
-            ChromeImpl(port)
+            chromeService(port)
         }
     }
+
+    /**
+     * The CDP service for a launched (or reused) browser on [port].
+     *
+     * This is the single point a launched browser's service is built, so the engine's transport
+     * factory — and therefore its CDP compatibility patch — reaches the launch path exactly like
+     * it reaches the attach paths.
+     */
+    internal fun chromeService(port: Int): RemoteChrome =
+        ChromeImpl(port = port, transportFactory = transportFactory)
 
     /**
      * Apply the extra Chrome command-line arguments configured in the config file

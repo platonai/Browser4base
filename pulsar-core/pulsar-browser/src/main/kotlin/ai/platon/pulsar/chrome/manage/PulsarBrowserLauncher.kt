@@ -2,6 +2,7 @@ package ai.platon.pulsar.chrome.manage
 
 import ai.platon.pulsar.chrome.ChromeLauncher
 import ai.platon.pulsar.chrome.PulsarBrowser
+import ai.platon.pulsar.chrome.compat.patch.CdpPatchRegistry
 import ai.platon.pulsar.chrome.util.ChromeLaunchException
 import ai.platon.pulsar.api.ChromeOptions
 import ai.platon.pulsar.api.LauncherOptions
@@ -53,7 +54,7 @@ open class PulsarBrowserLauncher : BrowserLauncher {
         browserId: BrowserId, launcherOptions: LauncherOptions, browserOptions: ChromeOptions
     ): PulsarBrowser {
         try {
-            val launcher = ChromeLauncher(userDataDir = browserId.userDataDir, options = launcherOptions)
+            val launcher = createChromeLauncher(browserId, launcherOptions)
             val chrome = launcher.launch(browserOptions)
             return PulsarBrowser(browserId, chrome, launcherOptions.settings, launcher)
         } catch (e: ChromeLaunchException) {
@@ -62,4 +63,19 @@ open class PulsarBrowserLauncher : BrowserLauncher {
             )
         }
     }
+
+    /**
+     * The [ChromeLauncher] used to start the browser named by [browserId].
+     *
+     * The only engine-specific input is the transport factory: it carries the engine's CDP
+     * compatibility patch, so a **launched** engine gets the same repairs as an attached one. No
+     * engine name is compared here — the id is only a registry lookup key.
+     */
+    internal open fun createChromeLauncher(
+        browserId: BrowserId, launcherOptions: LauncherOptions
+    ): ChromeLauncher = ChromeLauncher(
+        userDataDir = browserId.userDataDir,
+        options = launcherOptions,
+        transportFactory = CdpPatchRegistry.transportFactoryFor(launcherOptions.settings.engineId),
+    )
 }

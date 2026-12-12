@@ -1,8 +1,10 @@
 package ai.platon.pulsar.chrome.protocol.transport
 
+import ai.platon.pulsar.chrome.KtorTransportFactory
 import ai.platon.pulsar.chrome.RemoteChrome
 import ai.platon.pulsar.chrome.RemoteDevTools
 import ai.platon.pulsar.chrome.Transport
+import ai.platon.pulsar.chrome.TransportFactory
 import ai.platon.pulsar.chrome.util.ChromeIOException
 import ai.platon.pulsar.chrome.util.ChromeServiceException
 import ai.platon.cdt.kt.protocol.support.types.EventHandler
@@ -44,7 +46,12 @@ class DevToolsEventListener(
 
 internal class ChromeImpl(
     override var host: String = LOCALHOST,
-    override var port: Int = 0
+    override var port: Int = 0,
+    /**
+     * Opens every socket. The engine-aware seam passes a factory that applies that engine's CDP
+     * compatibility patch; the default opens plain WebSockets, i.e. the historical behavior.
+     */
+    val transportFactory: TransportFactory = KtorTransportFactory,
 ) : RemoteChrome {
     companion object {
         const val ABOUT_BLANK_PAGE = "about:blank"
@@ -158,12 +165,12 @@ internal class ChromeImpl(
     private fun createDevTools0(version: ChromeVersion, tab: BrowserTab, config: DevToolsConfig): RemoteDevTools {
         val browserUrl = version.webSocketDebuggerUrl
             ?: throw ChromeIOException("Invalid web socket url to browser")
-        val browserLevelTransport = KtorTransport.create(URI.create(browserUrl))
+        val browserLevelTransport = transportFactory.create(URI.create(browserUrl))
 
         // Connect to a tab via web socket
         val debuggerUrl = tab.webSocketDebuggerUrl
             ?: throw ChromeIOException("Invalid web socket url to page")
-        val pageLevelTransport = KtorTransport.create(URI.create(debuggerUrl))
+        val pageLevelTransport = transportFactory.create(URI.create(debuggerUrl))
 
         // Directly instantiate the now-concrete ChromeDevToolsImpl — the domainCache and
         // circular commandHandler.devTools reference are set up in its init block.

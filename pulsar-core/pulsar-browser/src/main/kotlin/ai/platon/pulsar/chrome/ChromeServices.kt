@@ -1,5 +1,6 @@
 package ai.platon.pulsar.chrome
 
+import ai.platon.pulsar.chrome.compat.patch.CdpPatchRegistry
 import ai.platon.pulsar.chrome.protocol.transport.ChromeDevToolsImpl
 import ai.platon.pulsar.chrome.protocol.transport.CdpConnectionMux
 import ai.platon.pulsar.chrome.protocol.transport.KtorTransport
@@ -160,6 +161,27 @@ object KtorTransportFactory : TransportFactory {
  */
 @Throws(ChromeIOException::class)
 fun createTransport(uri: URI, factory: TransportFactory = KtorTransportFactory): Transport = factory.create(uri)
+
+/**
+ * Create a CDP [Transport] for [engineId], carrying that engine's compatibility patch.
+ *
+ * When the engine registered no patch — every Chromium build — the plain transport is returned
+ * unchanged, so this overload is a drop-in replacement for [createTransport] with `factory`. Use
+ * it when building a CDP session over caller-supplied sockets, e.g. through
+ * [createDevToolsService] or [createCdpSessionFactory].
+ *
+ * @param uri The CDP WebSocket URI.
+ * @param engineId The engine that owns the socket, or `null` when unknown.
+ * @param factory The transport factory — it must create **raw** transports, i.e. not one that
+ *   already carries a patch. Decorating an already decorated transport is a no-op, so passing a
+ *   patch-wrapping factory by mistake wastes a layer rather than applying the patch twice.
+ */
+@Throws(ChromeIOException::class)
+fun createTransport(
+    uri: URI,
+    engineId: String?,
+    factory: TransportFactory = KtorTransportFactory,
+): Transport = CdpPatchRegistry.decorate(factory.create(uri), engineId)
 
 /**
  * Creates a [RemoteDevTools] over caller-provided transports, e.g. a custom CDP engine,

@@ -553,6 +553,19 @@ open class BrowserSettings constructor(
     val isSPA get() = config.getBoolean(BROWSER_SPA_MODE, false)
 
     /**
+     * The resolved browser engine id, `chrome` when `browser.engine` is unset.
+     *
+     * The value is a lookup key only — for [BrowserEngineRegistry] and for
+     * `ai.platon.pulsar.chrome.compat.patch.CdpPatchRegistry`. Behavior is never selected by
+     * comparing it against an engine name; capability values such as [cdpTransport] already
+     * encode everything engine-specific.
+     */
+    val engineId: String
+        get() = runCatching { BrowserEngineRegistry.resolve(config[BROWSER_ENGINE]) }
+            .getOrNull()?.engineId
+            ?: BrowserEngineRegistry.CHROMIUM_ENGINE_ID
+
+    /**
      * The CDP transport mode of this browser (issue #20).
      *
      * Resolution order:
