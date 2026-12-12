@@ -13,6 +13,7 @@ import ai.platon.pulsar.api.model.IllegalWebDriverStateException
 import ai.platon.pulsar.api.model.WebDriverException
 import ai.platon.pulsar.api.model.WebDriverUnavailableException
 import ai.platon.pulsar.api.model.NodeRef
+import ai.platon.pulsar.chrome.metrics.CdpMetrics
 import ai.platon.pulsar.common.*
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -185,6 +186,8 @@ class RobustRPC(
                 break
             }
             delay(200.milliseconds)
+            // Attribute the retry to the CDP method that failed, when the failure came from one.
+            CdpMetrics.recordRetry(cdpMethodOf(exception))
             result = runCatching { invokeDeferred0(action, url, block) }
                 .onFailure { logger.warn("Exception to execute action: [$action], retrying $i/$maxRetry times", it) }
             currentCoroutineContext().ensureActive()
@@ -271,6 +274,16 @@ class RobustRPC(
         // Default: assume unknown exceptions are retryable
         return true
     }
+
+    /**
+     * Finds the CDP method that failed, unwrapping the driver exceptions added on the way up,
+     * so a retry is attributed even when the original failure was wrapped.
+     */
+    private fun cdpMethodOf(e: Throwable?): String? =
+        generateSequence(e) { it.cause }
+            .take(16) // guard against a circular cause chain
+            .filterIsInstance<ChromeDriverException>()
+            .firstNotNullOfOrNull { it.cdpMethod }
 
     @Throws(ChromeDriverException::class)
     suspend fun <T> invokeSilently(action: String, message: String? = null, block: suspend () -> T): T? {

@@ -12,6 +12,9 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * The counter is incremented for **every** drop, including the ones whose log report is
  * rate-limited, so the loss is never invisible.
+ *
+ * When `metrics.enabled` is true, `cdp.event.dropped.<event>` (`CdpMetrics`) breaks the same
+ * loss down by event name; the sum of those meters mirrors this total.
  */
 object CdpEventMetrics {
     private val dropped = AtomicLong()

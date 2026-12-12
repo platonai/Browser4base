@@ -1,5 +1,6 @@
 package ai.platon.pulsar.skeleton.common.metrics
 
+import ai.platon.pulsar.chrome.metrics.CdpMetrics
 import ai.platon.pulsar.common.*
 import ai.platon.pulsar.common.chrono.scheduleAtFixedRate
 import ai.platon.pulsar.common.config.CapabilityTypes
@@ -170,6 +171,7 @@ open class MetricsSystem(
     private val dailyTimer = Timer("MetricDaily", true)
 
     private val closed = AtomicBoolean()
+    private val started = AtomicBoolean()
 
     init {
         Files.createDirectories(reportDir)
@@ -186,23 +188,36 @@ open class MetricsSystem(
     }
 
     open fun start() {
-        if (isEnabled) {
-            // jmxReporter.start()
-            // csvReporter.start(initialDelay.seconds, csvReportInterval.seconds, TimeUnit.SECONDS)
-            slf4jReporter.start(initialDelay.seconds, slf4jReportInterval.seconds, TimeUnit.SECONDS)
-
-            if (NetUtil.testNetwork(graphiteServer, graphiteServerPort)) {
-                graphiteReporter?.start(initialDelay.seconds, graphiteReportInterval.seconds, TimeUnit.SECONDS)
-                logger.info("GraphiteReporter is started, report interval: {}", graphiteReportInterval)
-            }
-
-            val now = LocalDateTime.now()
-            var delay = Duration.between(now, now.plusHours(1).truncatedTo(ChronoUnit.HOURS))
-            hourlyTimer.scheduleAtFixedRate(delay, Duration.ofHours(1)) { reg.resetHourlyCounters() }
-
-            delay = Duration.between(now, now.plusDays(1).truncatedTo(ChronoUnit.DAYS))
-            dailyTimer.scheduleAtFixedRate(delay, Duration.ofDays(1)) { reg.resetDailyCounters() }
+        if (!isEnabled) {
+            return
         }
+        // Single lifecycle: the timers and reporters cannot be restarted after close.
+        if (closed.get()) {
+            logger.warn("MetricsSystem is closed and cannot be restarted, start() is ignored")
+            return
+        }
+        // One install per instance, so the reference-counted install is released exactly once.
+        if (!started.compareAndSet(false, true)) {
+            return
+        }
+        // CDP call-level metrics live in the registry this system reports; installing only
+        // when metrics are enabled keeps the disabled path zero-cost.
+        CdpMetrics.install(metricRegistry)
+        // jmxReporter.start()
+        // csvReporter.start(initialDelay.seconds, csvReportInterval.seconds, TimeUnit.SECONDS)
+        slf4jReporter.start(initialDelay.seconds, slf4jReportInterval.seconds, TimeUnit.SECONDS)
+
+        if (NetUtil.testNetwork(graphiteServer, graphiteServerPort)) {
+            graphiteReporter?.start(initialDelay.seconds, graphiteReportInterval.seconds, TimeUnit.SECONDS)
+            logger.info("GraphiteReporter is started, report interval: {}", graphiteReportInterval)
+        }
+
+        val now = LocalDateTime.now()
+        var delay = Duration.between(now, now.plusHours(1).truncatedTo(ChronoUnit.HOURS))
+        hourlyTimer.scheduleAtFixedRate(delay, Duration.ofHours(1)) { reg.resetHourlyCounters() }
+
+        delay = Duration.between(now, now.plusDays(1).truncatedTo(ChronoUnit.DAYS))
+        dailyTimer.scheduleAtFixedRate(delay, Duration.ofDays(1)) { reg.resetDailyCounters() }
     }
 
     /**
@@ -218,6 +233,7 @@ open class MetricsSystem(
     }
 
     private fun doClose() {
+        CdpMetrics.uninstall(metricRegistry)
         hourlyTimer.cancel()
         dailyTimer.cancel()
 

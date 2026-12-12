@@ -35,6 +35,7 @@ import ai.platon.cdt.kt.protocol.types.runtime.CallFunctionOn
 import ai.platon.cdt.kt.protocol.types.runtime.Evaluate
 import ai.platon.cdt.kt.protocol.types.runtime.RemoteObject
 import ai.platon.pulsar.api.BrowserProtocol
+import ai.platon.pulsar.chrome.metrics.CdpMetrics
 
 /**
  * CDP is the single access point for all Chrome DevTools Protocol (CDP) domain APIs.
@@ -110,7 +111,9 @@ class DirectChromeProtocol(
 
     /** Execute a CDP command with no meaningful return value. */
     private suspend fun command(method: String, params: Map<String, Any?>? = null) {
-        remoteDevTools.execute(method, params, EmptyResult::class)
+        CdpMetrics.measure(method) {
+            remoteDevTools.execute(method, params, EmptyResult::class)
+        }
     }
 
     /** Execute a CDP command returning a deserialized result. */
@@ -118,7 +121,9 @@ class DirectChromeProtocol(
         method: String,
         params: Map<String, Any?>? = null,
         returnProperty: String? = null,
-    ): T? = remoteDevTools.execute(method, params, T::class, returnProperty)
+    ): T? = CdpMetrics.measure(method) {
+        remoteDevTools.execute(method, params, T::class, returnProperty)
+    }
 
     /**
      * Execute a CDP command that returns a typed list.
@@ -130,10 +135,10 @@ class DirectChromeProtocol(
         params: Map<String, Any?>?,
         elementClass: Class<T>,
         returnProperty: String,
-    ): List<T> {
+    ): List<T> = CdpMetrics.measure(method) {
         val invocation = DevToolsInvocationHandler.createMethodInvocation(method, params)
         val typeArgs = arrayOf<Class<*>>(elementClass)
-        return remoteDevTools.invoke(
+        remoteDevTools.invoke(
             List::class.java, returnProperty, typeArgs, invocation
         ) as List<T>
     }
@@ -147,10 +152,10 @@ class DirectChromeProtocol(
         params: Map<String, Any?>?,
         elementClass: Class<T>,
         returnProperty: String,
-    ): List<List<T>> {
+    ): List<List<T>> = CdpMetrics.measure(method) {
         val invocation = DevToolsInvocationHandler.createMethodInvocation(method, params)
         val typeArgs = arrayOf<Class<*>>(List::class.java, elementClass)
-        return remoteDevTools.invoke(
+        remoteDevTools.invoke(
             List::class.java, returnProperty, typeArgs, invocation
         ) as List<List<T>>
     }
@@ -161,8 +166,8 @@ class DirectChromeProtocol(
         event: String,
         eventType: Class<T>,
         handler: suspend (T) -> Unit,
-    ): EventListener {
-        return remoteDevTools.addEventListener(
+    ): EventListener = CdpMetrics.measureEventListener("$domain.$event") {
+        remoteDevTools.addEventListener(
             domain, event,
             EventHandler { event -> handler(event as T) },
             eventType,
@@ -961,7 +966,9 @@ class DirectChromeProtocol(
     // ---------------------------------------------------------------------------
 
     override suspend fun executeCdpCommand(method: String, params: Map<String, Any?>?): Any? {
-        return remoteDevTools.invoke(method, params, Any::class)
+        return CdpMetrics.measure(method) {
+            remoteDevTools.invoke(method, params, Any::class)
+        }
     }
 
     // ---------------------------------------------------------------------------

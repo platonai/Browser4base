@@ -3,7 +3,15 @@ package ai.platon.pulsar.chrome.util
 open class ChromeDriverException(
     message: String,
     cause: Throwable? = null,
-): RuntimeException(message, cause)
+): RuntimeException(message, cause) {
+
+    /**
+     * The CDP method whose call failed, filled in by the protocol layer so a retrying layer can
+     * attribute the retry. Null when the failure did not come from an instrumented CDP call.
+     * Written once, on the thread that created the failure.
+     */
+    var cdpMethod: String? = null
+}
 
 /**
  * Thrown when failed to launch Chrome.

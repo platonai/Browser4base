@@ -1,5 +1,6 @@
 package ai.platon.pulsar.chrome.protocol.transport
 
+import ai.platon.pulsar.chrome.metrics.CdpMetrics
 import ai.platon.pulsar.chrome.util.ChromeRPCException
 import ai.platon.pulsar.common.getLogger
 import ai.platon.pulsar.common.getTracerOrNull
@@ -348,6 +349,7 @@ class EventDispatcher : Consumer<String>, AutoCloseable {
         // Every drop is counted, even when its report is rate-limited: the loss stays visible.
         ChromeDevToolsImpl.numDroppedEvents.inc()
         CdpEventMetrics.recordDroppedEvent()
+        CdpMetrics.recordDroppedEvent(name)
         if (!decodeFailures.record(key)) {
             logger.debug("Dropped event '{}' again (#{}) | {}", key, occurrences, e.message)
             return
