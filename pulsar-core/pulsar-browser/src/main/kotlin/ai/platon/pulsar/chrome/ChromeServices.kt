@@ -1,6 +1,8 @@
 package ai.platon.pulsar.chrome
 
 import ai.platon.pulsar.chrome.protocol.transport.ChromeDevToolsImpl
+import ai.platon.pulsar.chrome.protocol.transport.CdpConnectionMux
+import ai.platon.pulsar.chrome.protocol.transport.KtorTransport
 import ai.platon.pulsar.chrome.util.ChromeIOException
 import ai.platon.pulsar.chrome.util.ChromeServiceException
 import ai.platon.cdt.kt.protocol.ChromeDevTools
@@ -134,6 +136,32 @@ suspend inline operator fun <reified T : Any> RemoteDevTools.invoke(
 ): T? = invoke(method, params, T::class, returnProperty)
 
 /**
+ * Creates a [Transport] for a CDP WebSocket URI.
+ *
+ * This is the stable, public seam for engine plugins (issue #20): the concrete WebSocket
+ * implementation stays internal, so the base can swap it without breaking consumers compiled
+ * against an older BOM.
+ */
+interface TransportFactory {
+    @Throws(ChromeIOException::class)
+    fun create(uri: URI): Transport
+}
+
+/** The default [TransportFactory], backed by the Ktor WebSocket client. */
+object KtorTransportFactory : TransportFactory {
+    override fun create(uri: URI): Transport = KtorTransport.create(uri)
+}
+
+/**
+ * Create a CDP [Transport] through [factory].
+ *
+ * @param uri The CDP WebSocket URI.
+ * @param factory The transport factory, [KtorTransportFactory] by default.
+ */
+@Throws(ChromeIOException::class)
+fun createTransport(uri: URI, factory: TransportFactory = KtorTransportFactory): Transport = factory.create(uri)
+
+/**
  * Creates a [RemoteDevTools] over caller-provided transports, e.g. a custom CDP engine,
  * an in-process loopback transport, or tests. The WebSocket implementation wires up the
  * same connection object internally.
@@ -143,6 +171,43 @@ fun createDevToolsService(
     pageLevelTransport: Transport,
     config: DevToolsConfig = DevToolsConfig()
 ): RemoteDevTools = ChromeDevToolsImpl(browserLevelTransport, pageLevelTransport, config)
+
+/**
+ * Creates a [RemoteDevTools] for a flattened single-socket CDP session (issue #20).
+ *
+ * [transport] is one browser-level WebSocket; the returned client sends `Target.*` over the
+ * browser channel and every page command over a session channel that injects
+ * [targetSessionId]. The multiplexer is owned by the returned client and stops listening when
+ * it is closed — the caller keeps ownership of [transport].
+ *
+ * The session id is fixed, so this overload hosts **exactly one tab**. Use
+ * [createCdpSessionFactory] when several tabs must share the socket: it attaches each target
+ * with `Target.attachToTarget` and returns one client per tab.
+ *
+ * **Transport ownership:** the internal multiplexer takes the transport's single message-handler
+ * slot for the lifetime of the client. Do not add a message handler to [transport] yourself and
+ * do not build a second client over it — every frame would be consumed twice.
+ *
+ * This overload exists so a plugin can drive an engine that serves only a root socket without
+ * `internal` access or reflection.
+ *
+ * @param transport The caller-owned browser-level CDP transport.
+ * @param targetSessionId The session id returned by `Target.attachToTarget(flatten = true)`.
+ * @param config The devtools read timeout and related settings.
+ */
+fun createDevToolsService(
+    transport: Transport,
+    targetSessionId: String,
+    config: DevToolsConfig = DevToolsConfig()
+): ChromeDevToolsService {
+    val mux = CdpConnectionMux(transport, ownsTransport = false, name = "session-$targetSessionId")
+    return ChromeDevToolsImpl(
+        browserLevelTransport = mux.browserChannel(),
+        pageLevelTransport = mux.sessionChannel(targetSessionId),
+        config = config,
+        onClose = { mux.close() },
+    )
+}
 
 // Compatibility
 typealias RemoteChrome = ChromeService

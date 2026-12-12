@@ -4,6 +4,7 @@ import ai.platon.pulsar.api.model.BrowserSettings
 import ai.platon.pulsar.api.model.ProfilePaths
 import ai.platon.pulsar.common.browser.BrowserProfileMode
 import ai.platon.pulsar.common.browser.BrowserType
+import ai.platon.pulsar.common.browser.EnginePaths
 import ai.platon.pulsar.common.browser.fingerprint.Fingerprint
 import ai.platon.pulsar.common.browser.fingerprint.FingerprintLoader
 import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_CONTEXT_NUMBER
@@ -127,6 +128,40 @@ data class BrowserProfile(
         fun createRandomTemp(browserType: BrowserType): BrowserProfile {
             BrowserSettings.withBrowserContextMode(BrowserProfileMode.TEMPORARY, browserType)
             return create(browserType, ProfilePaths.createRandom(browserType))
+        }
+
+        /**
+         * Create the default profile of an engine: `browser/<engine>/default`.
+         * Chromium yields the historical `browser/chrome/default`.
+         */
+        fun createDefault(browserType: BrowserType, engine: EnginePaths): BrowserProfile {
+            BrowserSettings.withBrowserContextMode(BrowserProfileMode.DEFAULT, browserType)
+            return create(browserType, ProfilePaths.defaultContextDir(engine))
+        }
+
+        /**
+         * Create the prototype profile of an engine: `browser/<engine>/prototype`.
+         */
+        fun createPrototype(browserType: BrowserType, engine: EnginePaths): BrowserProfile {
+            BrowserSettings.withBrowserContextMode(BrowserProfileMode.PROTOTYPE, browserType)
+            return create(browserType, ProfilePaths.prototypeContextDir(engine))
+        }
+
+        /**
+         * Allocate the next sequential profile of an engine:
+         * `context/groups/<g>/<sequentialDirName>/cx.NNN`.
+         */
+        fun createNextSequential(browserType: BrowserType, engine: EnginePaths): BrowserProfile {
+            BrowserSettings.withBrowserContextMode(BrowserProfileMode.SEQUENTIAL, browserType)
+            return create(browserType, ProfilePaths.createNextSequential(Fingerprint(browserType), engine))
+        }
+
+        /**
+         * Allocate a random temporary profile of an engine.
+         */
+        fun createRandomTemp(browserType: BrowserType, engine: EnginePaths): BrowserProfile {
+            BrowserSettings.withBrowserContextMode(BrowserProfileMode.TEMPORARY, browserType)
+            return create(browserType, ProfilePaths.createRandom(browserType, engine))
         }
     }
 }

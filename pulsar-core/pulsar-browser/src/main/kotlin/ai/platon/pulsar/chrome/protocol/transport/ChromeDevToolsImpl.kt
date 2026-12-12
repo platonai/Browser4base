@@ -51,7 +51,12 @@ internal class ChromeDevToolsImpl(
     private val browserLevelTransport: Transport,
     /** Page-level CDP connection (`/devtools/page/<id>`); serves `Page`, `DOM`, `Runtime`, ... */
     private val pageLevelTransport: Transport,
-    private val config: DevToolsConfig
+    private val config: DevToolsConfig,
+    /**
+     * Runs after this client ran with the flattened/session factories and closed its session
+     * channel, so a mux created by a public factory can be torn down with the client.
+     * */
+    private val onClose: (() -> Unit)? = null,
 ) : RemoteDevTools, AutoCloseable {
 
     companion object {
@@ -372,6 +377,8 @@ internal class ChromeDevToolsImpl(
                 pageLevelTransport.close()
                 browserLevelTransport.close()
             }.onFailure { warnForClose(this, it) }
+
+            runCatching { onClose?.invoke() }.onFailure { warnForClose(this, it) }
 
             closeLatch.countDown()
         }

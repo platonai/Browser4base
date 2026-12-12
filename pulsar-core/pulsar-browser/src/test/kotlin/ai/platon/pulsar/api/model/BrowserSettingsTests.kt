@@ -1,10 +1,16 @@
 package ai.platon.pulsar.api.model
 
+import ai.platon.pulsar.api.BrowserLauncher
 import ai.platon.pulsar.api.ChromeDefaults
 import ai.platon.pulsar.api.DelayPreset
 import ai.platon.pulsar.api.InteractSettings
+import ai.platon.pulsar.api.engine.BrowserEngineProvider
+import ai.platon.pulsar.api.engine.BrowserEngineRegistry
+import ai.platon.pulsar.chrome.ChromeService
+import ai.platon.pulsar.common.browser.BrowserType
 import ai.platon.pulsar.common.browser.InteractLevel
 import ai.platon.pulsar.common.config.CapabilityTypes
+import ai.platon.pulsar.common.config.ImmutableConfig
 import ai.platon.pulsar.common.config.MutableConfig
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
@@ -252,5 +258,105 @@ class BrowserSettingsTests {
             args.none { it.startsWith("--user-agent") },
             "no user agent must be forced, got: $args"
         )
+    }
+
+    @Test
+    @DisplayName("the CDP transport is explicit config, then the engine default, then HTTP")
+    fun testCdpTransportResolutionOrder() = withCleanCdpSettings {
+        registerSocketEngine()
+        try {
+            val explicit = MutableConfig().apply {
+                this[CapabilityTypes.BROWSER_ENGINE] = SOCKET_ENGINE_ID
+                this[CapabilityTypes.BROWSER_CDP_TRANSPORT] = "browser-ws"
+            }
+            assertEquals(CdpTransportMode.BROWSER_WS, BrowserSettings(explicit).cdpTransport)
+
+            val engineDefault = MutableConfig().apply {
+                this[CapabilityTypes.BROWSER_ENGINE] = SOCKET_ENGINE_ID
+            }
+            assertEquals(CdpTransportMode.BROWSER_WS_FLATTEN, BrowserSettings(engineDefault).cdpTransport)
+
+            assertEquals(CdpTransportMode.HTTP, BrowserSettings(MutableConfig()).cdpTransport)
+        } finally {
+            BrowserEngineRegistry.reset()
+        }
+    }
+
+    @Test
+    @DisplayName("a ws endpoint never falls back to HTTP discovery")
+    fun testWebSocketEndpointResolution() = withCleanCdpSettings {
+        registerSocketEngine()
+        try {
+            val plain = MutableConfig().apply {
+                this[CapabilityTypes.BROWSER_CDP_ENDPOINT] = SOCKET_URL
+            }
+            assertEquals(
+                CdpTransportMode.BROWSER_WS,
+                BrowserSettings(plain).cdpEndpoint?.transportMode,
+                "a socket endpoint must not be driven over HTTP discovery",
+            )
+
+            val engineBacked = MutableConfig().apply {
+                this[CapabilityTypes.BROWSER_ENGINE] = SOCKET_ENGINE_ID
+                this[CapabilityTypes.BROWSER_CDP_ENDPOINT] = SOCKET_URL
+            }
+            assertEquals(
+                CdpTransportMode.BROWSER_WS_FLATTEN,
+                BrowserSettings(engineBacked).cdpEndpoint?.transportMode,
+                "a non-HTTP engine default wins for a socket endpoint",
+            )
+
+            val explicit = MutableConfig().apply {
+                this[CapabilityTypes.BROWSER_CDP_ENDPOINT] = SOCKET_URL
+                this[CapabilityTypes.BROWSER_CDP_TRANSPORT] = "browser_ws_flatten"
+            }
+            assertEquals(CdpTransportMode.BROWSER_WS_FLATTEN, BrowserSettings(explicit).cdpEndpoint?.transportMode)
+
+            val httpEndpoint = MutableConfig().apply {
+                this[CapabilityTypes.BROWSER_CDP_ENDPOINT] = "http://127.0.0.1:9222"
+            }
+            assertEquals(CdpTransportMode.HTTP, BrowserSettings(httpEndpoint).cdpEndpoint?.transportMode)
+        } finally {
+            BrowserEngineRegistry.reset()
+        }
+    }
+
+    /** Run [block] without leaked `browser.engine` / CDP system properties from other tests. */
+    private fun <T> withCleanCdpSettings(block: () -> T): T {
+        val keys = listOf(
+            CapabilityTypes.BROWSER_ENGINE,
+            CapabilityTypes.BROWSER_CDP_TRANSPORT,
+            CapabilityTypes.BROWSER_CDP_ENDPOINT,
+        )
+        val previous = keys.associateWith { System.getProperty(it) }
+        keys.forEach { System.clearProperty(it) }
+        return try {
+            block()
+        } finally {
+            keys.forEach { key ->
+                previous[key]?.let { System.setProperty(key, it) } ?: System.clearProperty(key)
+            }
+        }
+    }
+
+    private fun registerSocketEngine() {
+        BrowserEngineRegistry.register(SocketEngine())
+    }
+
+    private class SocketEngine : BrowserEngineProvider {
+        override val engineId: String = SOCKET_ENGINE_ID
+        override val browserType: BrowserType = BrowserType.PULSAR_CHROME
+        override val profileDirName: String = SOCKET_ENGINE_ID
+        override val sequentialDirName: String = SOCKET_ENGINE_ID
+        override val defaultCdpTransport: CdpTransportMode = CdpTransportMode.BROWSER_WS_FLATTEN
+
+        override fun createLauncher(conf: ImmutableConfig, settings: BrowserSettings): BrowserLauncher? = null
+
+        override fun createBrowserService(endpoint: CdpEndpoint, settings: BrowserSettings): ChromeService? = null
+    }
+
+    private companion object {
+        private const val SOCKET_ENGINE_ID = "test-socket"
+        private const val SOCKET_URL = "ws://127.0.0.1:9333/devtools/browser/abc"
     }
 }

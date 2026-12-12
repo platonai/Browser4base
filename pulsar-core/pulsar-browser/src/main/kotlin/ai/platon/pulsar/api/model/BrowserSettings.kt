@@ -4,6 +4,7 @@ import ai.platon.pulsar.api.ChromeDefaults
 import ai.platon.pulsar.api.ChromeLaunchConfig
 import ai.platon.pulsar.api.ChromeOptions
 import ai.platon.pulsar.api.InteractSettings
+import ai.platon.pulsar.api.engine.BrowserEngineRegistry
 import ai.platon.pulsar.api.scripting.DualWorldScriptLoader
 import ai.platon.pulsar.api.scripting.ScriptConfuser
 import ai.platon.pulsar.api.scripting.ScriptLoader
@@ -550,6 +551,62 @@ open class BrowserSettings constructor(
      * 1. execution of loads and fetches has no timeout limit, so we can interact with the page as long as we want.
      * */
     val isSPA get() = config.getBoolean(BROWSER_SPA_MODE, false)
+
+    /**
+     * The CDP transport mode of this browser (issue #20).
+     *
+     * Resolution order:
+     * 1. an explicit `browser.cdp.transport` value,
+     * 2. the resolved engine provider's `defaultCdpTransport`,
+     * 3. [CdpTransportMode.HTTP] (the Chromium behavior).
+     *
+     * Selection is capability-based: no engine name is compared here.
+     */
+    val cdpTransport: CdpTransportMode
+        get() {
+            CdpTransportMode.fromStringOrNull(config[BROWSER_CDP_TRANSPORT])?.let { return it }
+            val engine = runCatching { BrowserEngineRegistry.resolve(config[BROWSER_ENGINE]) }.getOrNull()
+            return engine?.defaultCdpTransport ?: CdpTransportMode.HTTP
+        }
+
+    /**
+     * The explicit browser-level CDP endpoint from `browser.cdp.endpoint`, or `null`.
+     *
+     * The transport is resolved from the URL itself when `browser.cdp.transport` is unset, see
+     * [endpointTransport].
+     */
+    val cdpEndpoint: CdpEndpoint?
+        get() {
+            val url = config[BROWSER_CDP_ENDPOINT]?.trim().orEmpty()
+            if (url.isEmpty()) {
+                return null
+            }
+            return CdpEndpoint.of(url, endpointTransport(url))
+        }
+
+    /**
+     * The transport an endpoint URL implies.
+     *
+     * An explicit `browser.cdp.transport` always wins. Otherwise an `http(s)://` endpoint is
+     * driven over HTTP discovery, while a `ws(s)://` endpoint cannot be: it has to use a socket
+     * mode — the engine default when that is a socket mode, else plain `BROWSER_WS`. Falling
+     * back to [CdpTransportMode.HTTP] would make the HTTP provider ignore the URL and probe
+     * port 9222 instead.
+     */
+    private fun endpointTransport(url: String): CdpTransportMode {
+        CdpTransportMode.fromStringOrNull(config[BROWSER_CDP_TRANSPORT])?.let { return it }
+        if (!isSocketUrl(url)) {
+            return CdpTransportMode.HTTP
+        }
+        val engineDefault = runCatching { BrowserEngineRegistry.resolve(config[BROWSER_ENGINE]) }
+            .getOrNull()?.defaultCdpTransport
+        return engineDefault?.takeIf { it != CdpTransportMode.HTTP } ?: CdpTransportMode.BROWSER_WS
+    }
+
+    private fun isSocketUrl(url: String): Boolean {
+        val scheme = url.substringBefore("://", "").trim().lowercase()
+        return scheme == "ws" || scheme == "wss"
+    }
 
     /**
      * The probability to block resource requests.

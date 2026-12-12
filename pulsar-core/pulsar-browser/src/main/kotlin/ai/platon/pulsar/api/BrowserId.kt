@@ -4,6 +4,7 @@ import ai.platon.pulsar.api.model.ProfilePaths
 import ai.platon.pulsar.common.AppPaths
 import ai.platon.pulsar.common.browser.BrowserProfileMode
 import ai.platon.pulsar.common.browser.BrowserType
+import ai.platon.pulsar.common.browser.EnginePaths
 import ai.platon.pulsar.common.browser.fingerprint.Fingerprint
 import ai.platon.pulsar.common.proxy.ProxyEntry
 import java.nio.file.Path
@@ -205,6 +206,9 @@ data class BrowserId(
 
         fun createDefault(browserType: BrowserType) = BrowserId(BrowserProfile.createDefault(browserType))
 
+        fun createDefault(browserType: BrowserType, engine: EnginePaths) =
+            BrowserId(BrowserProfile.createDefault(browserType, engine))
+
         fun createSystemDefault() = BrowserId(BrowserProfile.createSystemDefault())
 
         fun createSystemDefault(browserType: BrowserType) = BrowserId(BrowserProfile.createSystemDefault(browserType))
@@ -213,13 +217,22 @@ data class BrowserId(
 
         fun createPrototype(browserType: BrowserType) = BrowserId(BrowserProfile.createPrototype(browserType))
 
+        fun createPrototype(browserType: BrowserType, engine: EnginePaths) =
+            BrowserId(BrowserProfile.createPrototype(browserType, engine))
+
         fun createRandomTemp() = BrowserId(BrowserProfile.createRandomTemp())
 
         fun createRandomTemp(browserType: BrowserType) = BrowserId(BrowserProfile.createRandomTemp(browserType))
 
+        fun createRandomTemp(browserType: BrowserType, engine: EnginePaths) =
+            BrowserId(BrowserProfile.createRandomTemp(browserType, engine))
+
         fun createNextSequential() = BrowserId(BrowserProfile.createNextSequential())
 
         fun createNextSequential(browserType: BrowserType) = BrowserId(BrowserProfile.createNextSequential(browserType))
+
+        fun createNextSequential(browserType: BrowserType, engine: EnginePaths) =
+            BrowserId(BrowserProfile.createNextSequential(browserType, engine))
 
         /**
          * Create a browser id for the given profile mode.
@@ -264,8 +277,12 @@ data class BrowserId(
          * @param browserType The browser type/channel of the external browser.
          * @throws IllegalArgumentException if [externalKey] cannot be a portable file name.
          * */
-        fun external(externalKey: String, browserType: BrowserType = BrowserType.PULSAR_CHROME): BrowserId {
-            val contextDir = ProfilePaths.externalContextDir(externalKey)
+        fun external(
+            externalKey: String,
+            browserType: BrowserType = BrowserType.PULSAR_CHROME,
+            engine: EnginePaths? = null,
+        ): BrowserId {
+            val contextDir = ProfilePaths.externalContextDir(engine, externalKey)
             // Deliberately pure: do NOT go through BrowserProfile.create() (which loads/writes a
             // fingerprint file) and do NOT touch BrowserSettings.withBrowserContextMode() (which
             // re-configures the runtime profile mode).

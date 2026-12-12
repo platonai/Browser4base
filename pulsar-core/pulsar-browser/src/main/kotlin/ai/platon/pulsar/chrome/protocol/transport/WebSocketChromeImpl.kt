@@ -1,11 +1,14 @@
 package ai.platon.pulsar.chrome.protocol.transport
 
 import ai.platon.pulsar.api.model.BrowserTab
+import ai.platon.pulsar.api.model.CdpTransportMode
 import ai.platon.pulsar.api.model.ChromeVersion
 import ai.platon.pulsar.api.model.DevToolsConfig
 import ai.platon.pulsar.chrome.ChromeService
+import ai.platon.pulsar.chrome.KtorTransportFactory
 import ai.platon.pulsar.chrome.RemoteDevTools
 import ai.platon.pulsar.chrome.Transport
+import ai.platon.pulsar.chrome.TransportFactory
 import ai.platon.pulsar.chrome.util.ChromeIOException
 import ai.platon.pulsar.common.getLogger
 import com.fasterxml.jackson.databind.JsonNode
@@ -32,6 +35,7 @@ import java.util.function.Consumer
 internal class CdpWsRpc(
     private val url: String,
     private val defaultTimeoutMillis: Long = 10_000,
+    transportFactory: TransportFactory = KtorTransportFactory,
 ) : AutoCloseable {
 
     private val logger = getLogger(this)
@@ -39,7 +43,7 @@ internal class CdpWsRpc(
     private val pending = ConcurrentHashMap<Long, CompletableFuture<JsonNode>>()
     private val closed = AtomicBoolean()
 
-    private val transport: Transport = KtorTransport.create(URI.create(url)).also { transport ->
+    private val transport: Transport = transportFactory.create(URI.create(url)).also { transport ->
         transport.addMessageHandler(Consumer { text -> onMessage(text) })
     }
 
@@ -113,6 +117,90 @@ internal class CdpWsRpc(
 }
 
 /**
+ * A minimal request/response CDP client over an already-open [Transport] (a browser channel of
+ * a [CdpConnectionMux]).
+ *
+ * The flatten handshake (`Target.attachToTarget`) has to run before any `ChromeDevToolsImpl`
+ * exists, which is exactly what this class provides. It stays internal: the public construction
+ * path is `createDevToolsService(transport, sessionId, config)`.
+ */
+internal class CdpChannelRpc(
+    private val channel: Transport,
+    private val url: String,
+    private val defaultTimeoutMillis: Long = 10_000,
+) : AutoCloseable {
+
+    private val logger = getLogger(this)
+    private val ids = AtomicLong()
+    private val pending = ConcurrentHashMap<Long, CompletableFuture<JsonNode>>()
+    private val closed = AtomicBoolean()
+
+    init {
+        channel.addMessageHandler(Consumer { text -> onMessage(text) })
+    }
+
+    val isOpen: Boolean get() = !closed.get() && channel.isOpen
+
+    fun command(
+        method: String,
+        params: Map<String, Any?> = emptyMap(),
+        timeoutMillis: Long = defaultTimeoutMillis,
+    ): JsonNode {
+        if (!isOpen) {
+            throw ChromeIOException("CDP session channel is not open | $method | $url", null, false)
+        }
+
+        val id = ids.incrementAndGet()
+        val future = CompletableFuture<JsonNode>()
+        pending[id] = future
+        val payload = MAPPER.writeValueAsString(mapOf("id" to id, "method" to method, "params" to params))
+
+        try {
+            runBlocking(Dispatchers.IO) { channel.send(payload) }
+            return future.get(timeoutMillis, TimeUnit.MILLISECONDS)
+        } catch (e: TimeoutException) {
+            throw ChromeIOException("Timed out waiting for $method | $url", e, isOpen)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw ChromeIOException("Interrupted waiting for $method | $url", e, isOpen)
+        } catch (e: java.util.concurrent.ExecutionException) {
+            val cause = e.cause ?: e
+            throw ChromeIOException("$method failed: ${cause.message} | $url", cause, isOpen)
+        } finally {
+            pending.remove(id)
+        }
+    }
+
+    override fun close() {
+        if (closed.compareAndSet(false, true)) {
+            pending.values.forEach { it.completeExceptionally(ChromeIOException("CDP session closed | $url")) }
+            pending.clear()
+            runCatching { channel.close() }
+                .onFailure { logger.debug("Failed to close the CDP session channel | {}", url) }
+        }
+    }
+
+    private fun onMessage(text: String) {
+        val node = runCatching { MAPPER.readTree(text) }.getOrNull() ?: return
+        val id = node.get("id")?.asLong() ?: return
+        val future = pending.remove(id) ?: return
+
+        val error = node.get("error")
+        if (error != null && !error.isNull) {
+            val code = error.get("code")?.asLong() ?: 0
+            val message = error.get("message")?.asText() ?: "unknown CDP error"
+            future.completeExceptionally(ChromeIOException("CDP error $code: $message | $url"))
+        } else {
+            future.complete(node.get("result") ?: MAPPER.createObjectNode())
+        }
+    }
+
+    companion object {
+        private val MAPPER = ObjectMapper()
+    }
+}
+
+/**
  * A [ChromeService] for a browser that publishes a **browser-level CDP
  * WebSocket** but no DevTools HTTP discovery endpoints.
  *
@@ -135,11 +223,18 @@ internal class CdpWsRpc(
  * @param host The host of the CDP endpoint, parsed from the WebSocket URL.
  * @param port The port of the CDP endpoint, parsed from the WebSocket URL.
  * @param browserWebSocketUrl The browser-level WebSocket URL.
+ * @param cdpTransportMode `BROWSER_WS` (per-page sockets, default) or `BROWSER_WS_FLATTEN`
+ *   (single socket).
+ * @param transportFactory Opens every socket. The engine-aware seam passes a factory that applies
+ *   that engine's CDP compatibility patch; the default creates plain WebSockets, i.e. the
+ *   historical Chromium behavior.
  */
 internal class WebSocketChromeImpl(
     override val host: String,
     override val port: Int,
     val browserWebSocketUrl: String,
+    val cdpTransportMode: CdpTransportMode = CdpTransportMode.BROWSER_WS,
+    private val transportFactory: TransportFactory = KtorTransportFactory,
 ) : ChromeService {
 
     private val logger = getLogger(this)
@@ -148,6 +243,20 @@ internal class WebSocketChromeImpl(
 
     @Volatile
     private var rpc: CdpWsRpc? = null
+
+    @Volatile
+    private var flattenMux: CdpConnectionMux? = null
+
+    @Volatile
+    private var flattenRpc: CdpChannelRpc? = null
+
+    /** One lock for [flattenMux] and [flattenRpc]: they must always describe the same socket. */
+    private val flattenLock = Any()
+
+    /** Flattened session id per page target, so a discarded client can detach its session. */
+    private val sessionIdsByTab = ConcurrentHashMap<String, String>()
+
+    private val isFlatten get() = cdpTransportMode == CdpTransportMode.BROWSER_WS_FLATTEN
 
     override val isActive: Boolean get() = !closed.get()
 
@@ -209,17 +318,53 @@ internal class WebSocketChromeImpl(
         if (!isActive) {
             return
         }
+        // Drop the page session first: a flattened session lives on the shared socket, so it
+        // has to be detached explicitly instead of leaking until the target disappears.
+        discardDevTools(tab)
         runCatching { browserCommand("Target.closeTarget", mapOf("targetId" to tab.id)) }
             .onFailure { logger.debug("Failed to close tab over the browser web socket | {}", it.message) }
-        remoteDevTools.remove(tab.id)?.runCatching { close() }
     }
 
     override fun createDevTools(tab: BrowserTab, config: DevToolsConfig): RemoteDevTools {
-        return remoteDevTools.computeIfAbsent(tab.id) { createDevTools0(tab, config) }
+        // A cached client of a dead socket has been detached, so it would fail every command
+        // forever: replace it instead of returning it.
+        val existing = remoteDevTools[tab.id]
+        if (existing != null) {
+            if (existing.isOpen) {
+                return existing
+            }
+            remoteDevTools.remove(tab.id, existing)
+            runCatching { existing.close() }
+        }
+
+        // Not a `compute` block on purpose: creating the client may rebuild the shared mux,
+        // which closes (and clears) every cached client, and that is a recursive map update.
+        val created = createDevTools0(tab, config)
+        val raced = remoteDevTools.putIfAbsent(tab.id, created)
+        if (raced == null) {
+            return created
+        }
+        if (raced.isOpen) {
+            runCatching { created.close() }
+            return raced
+        }
+        remoteDevTools[tab.id] = created
+        runCatching { raced.close() }
+        return created
     }
 
     override fun discardDevTools(tab: BrowserTab) {
+        detachSession(tab.id)
         remoteDevTools.remove(tab.id)?.runCatching { close() }
+    }
+
+    /** Detach the flattened session of [tabId], if this service still owns one. */
+    private fun detachSession(tabId: String) {
+        val sessionId = sessionIdsByTab.remove(tabId) ?: return
+        runCatching { flattenRpc?.command("Target.detachFromTarget", mapOf("sessionId" to sessionId)) }
+            .onFailure {
+                logger.debug("Failed to detach the flattened session | {} | {}", sessionId, it.message)
+            }
     }
 
     override fun close() {
@@ -228,6 +373,13 @@ internal class WebSocketChromeImpl(
         }
         remoteDevTools.values.forEach { it.runCatching { close() } }
         remoteDevTools.clear()
+        synchronized(flattenLock) {
+            flattenRpc?.runCatching { close() }
+            flattenRpc = null
+            flattenMux?.runCatching { close() }
+            flattenMux = null
+            sessionIdsByTab.clear()
+        }
         rpc?.runCatching { close() }
         rpc = null
     }
@@ -255,21 +407,103 @@ internal class WebSocketChromeImpl(
     private fun browserTabOf(node: JsonNode): BrowserTab? = browserTabOf(node, host, port)
 
     private fun createDevTools0(tab: BrowserTab, config: DevToolsConfig): RemoteDevTools {
-        val browserLevelTransport = KtorTransport.create(URI.create(browserWebSocketUrl))
+        if (isFlatten) {
+            return createFlattenedDevTools(tab, config)
+        }
+
+        val browserLevelTransport = transportFactory.create(URI.create(browserWebSocketUrl))
         val pageUrl = tab.webSocketDebuggerUrl?.takeIf { it.isNotBlank() }
             ?: pageWebSocketUrl(host, port, tab.id)
-        val pageLevelTransport = KtorTransport.create(URI.create(pageUrl))
+        val pageLevelTransport = transportFactory.create(URI.create(pageUrl))
         return ChromeDevToolsImpl(browserLevelTransport, pageLevelTransport, config)
+    }
+
+    /**
+     * Flattened single-socket session: attach to the target over the shared browser socket and
+     * build the devtools client over a session channel that carries the returned `sessionId`.
+     *
+     * Targets of such an engine are connection-scoped, so discovery, attach and page commands
+     * must all use the same [CdpConnectionMux].
+     */
+    private fun createFlattenedDevTools(tab: BrowserTab, config: DevToolsConfig): RemoteDevTools {
+        val result = browserCommand(
+            "Target.attachToTarget",
+            mapOf("targetId" to tab.id, "flatten" to true),
+        )
+        val sessionId = result.get("sessionId")?.asText()?.takeIf { it.isNotBlank() }
+            ?: throw ChromeIOException("Target.attachToTarget returned no sessionId | ${tab.id}")
+
+        val mux = flattenMux()
+        val browserChannel = mux.browserChannel()
+        val sessionChannel = mux.sessionChannel(sessionId)
+        sessionIdsByTab[tab.id] = sessionId
+        logger.debug("Attached to target {} on the flattened connection | session {}", tab.id, sessionId)
+        return ChromeDevToolsImpl(browserChannel, sessionChannel, config)
     }
 
     private fun browserCommand(method: String, params: Map<String, Any?> = emptyMap()): JsonNode {
         if (closed.get()) {
             throw ChromeIOException("Chrome service is closed | $browserWebSocketUrl")
         }
+        if (isFlatten) {
+            return flattenRpc().command(method, params)
+        }
         val client = synchronized(this) {
-            rpc?.takeIf { it.isOpen } ?: CdpWsRpc(browserWebSocketUrl).also { rpc = it }
+            rpc?.takeIf { it.isOpen }
+                ?: CdpWsRpc(browserWebSocketUrl, transportFactory = transportFactory).also { rpc = it }
         }
         return client.command(method, params)
+    }
+
+    /**
+     * The shared single connection.
+     *
+     * A dead mux is never reused: every session of it is connection-scoped and therefore gone,
+     * so [dropFlattenState] closes the old connection, its control client and every devtools
+     * client built on it before a new socket is opened. That is the self-healing entry point —
+     * whichever call notices the dead socket first pays for the rebuild, and the caller still
+     * has to re-list tabs and re-attach.
+     */
+    private fun flattenMux(): CdpConnectionMux = synchronized(flattenLock) {
+        flattenMux?.takeIf { it.isOpen } ?: createFlattenMux()
+    }
+
+    private fun createFlattenMux(): CdpConnectionMux {
+        dropFlattenState()
+        val transport = transportFactory.create(URI.create(browserWebSocketUrl))
+        return CdpConnectionMux(transport, ownsTransport = true, name = "ws-flatten").also {
+            flattenMux = it
+            flattenRpc = null
+        }
+    }
+
+    /**
+     * Close everything that depends on the current flattened connection.
+     *
+     * Every session of the old socket is gone, so its devtools clients must be closed rather
+     * than reused, and the tab→session map is reset with them.
+     */
+    private fun dropFlattenState() {
+        val hadConnection = flattenMux != null
+        flattenRpc?.runCatching { close() }
+        flattenRpc = null
+        flattenMux?.runCatching { close() }
+        flattenMux = null
+        sessionIdsByTab.clear()
+        if (hadConnection) {
+            logger.warn("The flattened CDP connection is dead, dropping it | {}", browserWebSocketUrl)
+            remoteDevTools.values.forEach { it.runCatching { close() } }
+            remoteDevTools.clear()
+        }
+    }
+
+    private fun flattenRpc(): CdpChannelRpc = synchronized(flattenLock) {
+        val existing = flattenRpc
+        if (existing != null && existing.isOpen) {
+            existing
+        } else {
+            CdpChannelRpc(flattenMux().browserChannel(), browserWebSocketUrl).also { flattenRpc = it }
+        }
     }
 
     companion object {

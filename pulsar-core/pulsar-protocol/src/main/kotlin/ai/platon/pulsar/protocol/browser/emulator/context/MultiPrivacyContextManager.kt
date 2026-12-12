@@ -386,7 +386,9 @@ open class MultiPrivacyContextManager(
 
     private fun killZombieBrowserForcefully(browserProfile: BrowserProfile) {
         if (browserProfile.isDefault) {
-            ChromeDestroyer(PrivacyContext.DEFAULT_CONTEXT_DIR).destroyZombie()
+            // Use the profile's own context dir: an engine-named default
+            // (`browser/moli/default`) must not be killed through the Chromium constant.
+            ChromeDestroyer(browserProfile.contextDir).destroyZombie()
         }
     }
 

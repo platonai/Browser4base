@@ -1,6 +1,8 @@
 package ai.platon.pulsar.browser.privacy
 
 import ai.platon.pulsar.api.BrowserProfile
+import ai.platon.pulsar.api.engine.BrowserEngineProvider
+import ai.platon.pulsar.api.engine.BrowserEngineRegistry
 import ai.platon.pulsar.api.model.BrowserSettings
 import ai.platon.pulsar.api.model.ProfilePaths
 import ai.platon.pulsar.common.browser.BrowserFiles
@@ -14,6 +16,14 @@ import java.nio.file.Files
 interface BrowserProfileGenerator {
     var conf: ImmutableConfig
 
+    /**
+     * The engine that owns every directory this generator produces (issue #19).
+     *
+     * Resolved from `browser.engine` by [BrowserProfileGeneratorFactory]; the default is
+     * Chromium, so existing installs keep their historical paths.
+     */
+    var engine: BrowserEngineProvider
+
     @Throws(Exception::class)
     operator fun invoke(fingerprint: Fingerprint): BrowserProfile
 }
@@ -21,13 +31,14 @@ interface BrowserProfileGenerator {
 open class DefaultBrowserProfileGenerator : BrowserProfileGenerator {
     override var conf: ImmutableConfig = ImmutableConfig()
 
+    override var engine: BrowserEngineProvider = BrowserEngineRegistry.defaultEngine()
+
     @Throws(Exception::class)
     override fun invoke(fingerprint: Fingerprint): BrowserProfile {
-        // A non-Chromium channel must not live under `browser/chrome/...`: that path names
-        // another product and confuses operators reading the data dir (issue #664). Chrome and
-        // an unset engine keep the historical default dir.
-        val engine = conf.get(ENGINE_CHANNEL_KEY)?.trim()?.lowercase()
-        val contextDir = ProfilePaths.defaultContextDir(engine)
+        // An engine must not live under `browser/chrome/...`: that path names another product
+        // and confuses operators reading the data dir (issue #664). Chromium keeps the
+        // historical default dir.
+        val contextDir = ProfilePaths.defaultContextDir(engine.enginePaths)
         if (contextDir == ProfilePaths.DEFAULT_CONTEXT_DIR) {
             return BrowserProfile.createDefault(fingerprint.browserType)
         }
@@ -38,14 +49,10 @@ open class DefaultBrowserProfileGenerator : BrowserProfileGenerator {
     }
 }
 
-/**
- * The generic browser-channel key. The channel abstraction itself lives in the product
- * (Browser4), but the profile directory is owned here and has to name the engine.
- */
-private const val ENGINE_CHANNEL_KEY = "browser.channel"
-
 open class SystemDefaultBrowserProfileGenerator : BrowserProfileGenerator {
     override var conf: ImmutableConfig = ImmutableConfig()
+
+    override var engine: BrowserEngineProvider = BrowserEngineRegistry.defaultEngine()
 
     @Throws(Exception::class)
     override fun invoke(fingerprint: Fingerprint) = BrowserProfile.createSystemDefault(fingerprint.browserType)
@@ -54,8 +61,15 @@ open class SystemDefaultBrowserProfileGenerator : BrowserProfileGenerator {
 open class PrototypeBrowserProfileGenerator : BrowserProfileGenerator {
     override var conf: ImmutableConfig = ImmutableConfig()
 
+    override var engine: BrowserEngineProvider = BrowserEngineRegistry.defaultEngine()
+
     @Throws(Exception::class)
-    override fun invoke(fingerprint: Fingerprint) = BrowserProfile.createDefault(fingerprint.browserType)
+    override fun invoke(fingerprint: Fingerprint): BrowserProfile {
+        // One shape for every engine: `browser/<engine>/prototype`. Chromium converges here too
+        // (`browser/chrome/prototype`), so the prototype generator never silently produces the
+        // default profile instead.
+        return BrowserProfile.createPrototype(fingerprint.browserType, engine.enginePaths)
+    }
 }
 
 open class SequentialBrowserProfileGenerator(
@@ -63,6 +77,8 @@ open class SequentialBrowserProfileGenerator(
 ) : BrowserProfileGenerator {
     // should be late initialized
     override var conf: ImmutableConfig = ImmutableConfig()
+
+    override var engine: BrowserEngineProvider = BrowserEngineRegistry.defaultEngine()
 
     private fun computeMaxProfileCount(): Int {
         // The number of allowed active privacy contexts
@@ -87,7 +103,7 @@ open class SequentialBrowserProfileGenerator(
         // The number of allowed active privacy contexts
         val maxProfiles = computeMaxProfileCount()
 
-        val contextDir = BrowserFiles.computeNextSequentialContextDir(group, fingerprint, maxProfiles)
+        val contextDir = BrowserFiles.computeNextSequentialContextDir(group, engine.enginePaths, fingerprint, maxProfiles)
         // logger.info("Use sequential browser profile | $contextDir")
 
         require(Files.exists(contextDir)) { "The context dir does not exist: $contextDir" }
@@ -108,7 +124,9 @@ open class SequentialBrowserProfileGenerator(
 open class RandomBrowserProfileGenerator : BrowserProfileGenerator {
     override var conf: ImmutableConfig = ImmutableConfig.DEFAULT
 
+    override var engine: BrowserEngineProvider = BrowserEngineRegistry.defaultEngine()
+
     @Throws(IOException::class)
     override fun invoke(fingerprint: Fingerprint): BrowserProfile =
-        BrowserProfile(BrowserFiles.computeRandomTmpContextDir(), fingerprint)
+        BrowserProfile(BrowserFiles.computeRandomTmpContextDir("rand", engine.enginePaths), fingerprint)
 }

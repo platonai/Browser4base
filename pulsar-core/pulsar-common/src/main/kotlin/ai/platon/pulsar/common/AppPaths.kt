@@ -2,6 +2,7 @@ package ai.platon.pulsar.common
 
 import ai.platon.pulsar.common.DateTimes.PATH_SAFE_FORMATTER_11
 import ai.platon.pulsar.common.browser.BrowserType
+import ai.platon.pulsar.common.browser.EnginePaths
 import ai.platon.pulsar.common.concurrent.ConcurrentExpiringLRUCache
 import ai.platon.pulsar.common.urls.URLUtils
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -57,9 +58,16 @@ object AppPaths {
 
     val BROWSER_DATA_DIR: Path = DATA_DIR.resolve("browser")
 
-    val CHROME_DATA_DIR_PROTOTYPE: Path = BROWSER_DATA_DIR.resolve("chrome/prototype/google-chrome")
+    /**
+     * The segment layout of the built-in engine. Every Chromium-named path below is derived
+     * from it, so the legacy names live in exactly one place ([EnginePaths.chromium]).
+     */
+    private val CHROMIUM_PATHS: EnginePaths = EnginePaths.chromium()
 
-    val CONTEXT_DEFAULT_DIR: Path = BROWSER_DATA_DIR.resolve("chrome/default")
+    val CHROME_DATA_DIR_PROTOTYPE: Path =
+        browserDataDir(CHROMIUM_PATHS).resolve("prototype/google-chrome")
+
+    val CONTEXT_DEFAULT_DIR: Path = browserDataDir(CHROMIUM_PATHS).resolve("default")
 
     val LOCAL_DATA_DIR: Path = DATA_DIR.resolve("data")
 
@@ -317,12 +325,49 @@ object AppPaths {
 
     fun getContextGroupDir(group: String) = CONTEXT_GROUP_BASE_DIR.resolve(group)
 
+    /**
+     * The browser data root of an engine, e.g. `browser/chrome` or `browser/moli`.
+     * */
+    fun browserDataDir(engine: EnginePaths): Path = BROWSER_DATA_DIR.resolve(engine.profileDirName)
+
+    /**
+     * The directory that owns the sequential contexts of [group] for [engine], e.g.
+     * `context/groups/default/PULSAR_CHROME` (Chromium) or `context/groups/default/moli`.
+     * */
+    fun contextBaseDir(group: String, engine: EnginePaths) =
+        getContextGroupDir(group).resolve(engine.sequentialDirName)
+
+    /**
+     * The directory that owns the temporary contexts of [group] for [engine].
+     * */
+    fun getTmpContextBaseDir(group: String, engine: EnginePaths) =
+        getTmpContextGroupDir(group).resolve(engine.sequentialDirName)
+
+    /**
+     * Chromium/legacy alias: the sequential base dir of a [BrowserType].
+     *
+     * Kept unchanged for backward compatibility — the directory segment is the enum name,
+     * exactly as before the engine SPI existed.
+     * */
     fun getContextBaseDir(group: String, browserType: BrowserType) = getContextGroupDir(group).resolve(browserType.name)
 
     fun getTmpContextGroupDir(group: String) = CONTEXT_TMP_GROUP_BASE_DIR.resolve(group)
 
     fun getTmpContextBaseDir(group: String, browserType: BrowserType) =
         getTmpContextGroupDir(group).resolve(browserType.name)
+
+    /**
+     * Create the browser data roots of [engine] on demand.
+     *
+     * [initialize] still creates the historical Chromium roots because Chromium is the default
+     * engine; a non-Chromium engine gets its roots here, when it actually needs them, so an
+     * unused engine never leaves an empty product-named directory behind.
+     * */
+    fun ensureEngineDirectories(engine: EnginePaths) {
+        val dataDir = browserDataDir(engine)
+        Files.createDirectories(dataDir.resolve("prototype"))
+        Files.createDirectories(dataDir.resolve("default"))
+    }
 
     /**
      * Detect the auxiliary log directory which is used for non-logback-logs.

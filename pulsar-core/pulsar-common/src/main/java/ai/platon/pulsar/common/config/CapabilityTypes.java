@@ -196,6 +196,23 @@ public interface CapabilityTypes {
     String BROWSER_WEB_DRIVER_PRIORITY = "browser.web.driver.priority";
     String BROWSER_DRIVER_POOL_IDLE_TIMEOUT = "browser.driver.pool.idle.timeout";
     String BROWSER_TYPE = "browser.type";
+    /**
+     * The browser engine id, e.g. {@code chrome}, {@code moli}, {@code lightpanda}.
+     *
+     * The id is resolved through the {@code BrowserEngineProvider} SPI (issue #19). A blank
+     * value means the default Chromium engine; an unknown non-blank value fails startup with a
+     * clear error instead of silently falling back to Chrome.
+     */
+    String BROWSER_ENGINE = "browser.engine";
+    /**
+     * The CDP transport mode: {@code HTTP}, {@code BROWSER_WS} or {@code BROWSER_WS_FLATTEN}
+     * (issue #20). When unset, the resolved engine's default transport is used.
+     */
+    String BROWSER_CDP_TRANSPORT = "browser.cdp.transport";
+    /**
+     * An explicit browser-level CDP endpoint ({@code ws://...}) for attach-style flows.
+     */
+    String BROWSER_CDP_ENDPOINT = "browser.cdp.endpoint";
     @ExperimentalApi
     String BROWSER_INCOGNITO = "browser.incognito";
     /**

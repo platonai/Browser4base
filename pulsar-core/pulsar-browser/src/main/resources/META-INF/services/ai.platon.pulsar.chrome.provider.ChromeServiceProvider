@@ -1,0 +1,3 @@
+ai.platon.pulsar.chrome.provider.HttpDiscoveryProvider
+ai.platon.pulsar.chrome.provider.BrowserWebSocketProvider
+ai.platon.pulsar.chrome.provider.FlattenedSessionProvider

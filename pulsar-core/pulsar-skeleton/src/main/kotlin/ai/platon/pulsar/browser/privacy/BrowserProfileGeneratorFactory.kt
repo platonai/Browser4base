@@ -1,5 +1,6 @@
 package ai.platon.pulsar.browser.privacy
 
+import ai.platon.pulsar.api.engine.BrowserEngineRegistry
 import ai.platon.pulsar.api.model.BrowserSettings
 import ai.platon.pulsar.common.browser.BrowserProfileMode
 import ai.platon.pulsar.common.config.CapabilityTypes
@@ -47,6 +48,11 @@ class BrowserProfileGeneratorFactory(val conf: ImmutableConfig) {
 
             val profileMode = BrowserProfileMode.fromString(conf[CapabilityTypes.BROWSER_PROFILE_MODE])
             val name = getBrowserProfileKClass(profileMode).java.name
-            return generators.computeIfAbsent(name) { getBrowserProfile(profileMode, conf) }
+            val engine = BrowserEngineRegistry.resolve(conf[CapabilityTypes.BROWSER_ENGINE])
+            // The engine belongs to the cache key: one generator instance must never be reused
+            // for another engine, or its directory roots would be the previous engine's.
+            return generators.computeIfAbsent("$name/${engine.engineId}") {
+                getBrowserProfile(profileMode, conf).also { generator -> generator.engine = engine }
+            }
         }
 }

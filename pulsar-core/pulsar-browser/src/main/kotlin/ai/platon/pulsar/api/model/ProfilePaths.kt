@@ -1,8 +1,10 @@
 package ai.platon.pulsar.api.model
 
+import ai.platon.pulsar.api.engine.BrowserEngineRegistry
 import ai.platon.pulsar.common.AppPaths
 import ai.platon.pulsar.common.browser.BrowserFiles
 import ai.platon.pulsar.common.browser.BrowserType
+import ai.platon.pulsar.common.browser.EnginePaths
 import ai.platon.pulsar.common.browser.fingerprint.Fingerprint
 import java.nio.file.Path
 
@@ -23,20 +25,41 @@ object ProfilePaths {
     val DEFAULT_CONTEXT_DIR: Path = AppPaths.CONTEXT_DEFAULT_DIR
 
     /**
-     * The default context dir for a browser engine: `browser/<engine>/default`.
+     * The default context dir for a browser engine: `browser/<segment>/default`.
      *
-     * Chrome (and an unset engine) keeps [DEFAULT_CONTEXT_DIR]; a non-Chromium engine gets a
-     * directory of its own instead of a `browser/chrome/...` path that names another product
-     * (issue #664). The engine name must be a plain directory segment.
+     * For Chromium the result is exactly [DEFAULT_CONTEXT_DIR] (`browser/chrome/default`), so
+     * existing paths do not move. A non-Chromium engine gets a directory of its own instead of
+     * a `browser/chrome/...` path that names another product (issues #664 and #19).
+     */
+    fun defaultContextDir(engine: EnginePaths): Path =
+        AppPaths.browserDataDir(engine).resolve("default")
+
+    /**
+     * The default context dir for a browser engine name.
+     *
+     * The name is resolved through [BrowserEngineRegistry], so a registered engine gets its own
+     * segments; an unregistered id falls back to a single-segment layout
+     * ([EnginePaths.ofEngineId]). A blank name means the configured default engine, i.e.
+     * [DEFAULT_CONTEXT_DIR].
+     *
+     * @throws IllegalArgumentException when the engine name is not a plain path segment.
      */
     fun defaultContextDir(engine: String?): Path {
-        val segment = engine?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it != "chrome" }
-            ?: return DEFAULT_CONTEXT_DIR
-        require(segment.all { it.isLetterOrDigit() || it == '-' || it == '_' }) {
-            "Illegal engine name for a context dir: '$engine'"
+        val name = engine?.trim().orEmpty()
+        if (name.isEmpty()) {
+            return DEFAULT_CONTEXT_DIR
         }
-        return AppPaths.BROWSER_DATA_DIR.resolve(segment).resolve("default")
+        val paths = BrowserEngineRegistry.get(name)?.enginePaths ?: EnginePaths.ofEngineId(name)
+        return defaultContextDir(paths)
     }
+
+    /**
+     * The prototype context dir for an engine: `browser/<segment>/prototype`.
+     *
+     * Chromium keeps [PROTOTYPE_CONTEXT_DIR] (`browser/chrome/prototype`).
+     */
+    fun prototypeContextDir(engine: EnginePaths): Path =
+        AppPaths.browserDataDir(engine).resolve("prototype")
 
     // The prototype context directory, all privacy contexts copies browser data from the prototype.
     // A typical prototype data dir is: ~/.browser4/browser/chrome/prototype/google-chrome/
@@ -70,9 +93,26 @@ object ProfilePaths {
      * @throws IllegalArgumentException if the key cannot be a portable file name, see
      * [requireLegalExternalKey].
      * */
-    fun externalContextDir(externalKey: String): Path {
+    fun externalContextDir(externalKey: String): Path = externalContextDir(null, externalKey)
+
+    /**
+     * Compute the virtual context dir of an externally-attached browser of an engine.
+     *
+     * The key stays engine-agnostic so reconnects keep the same identity: the directory name
+     * is always `cx.ext.<externalKey>`. The engine only contributes an optional parent
+     * directory for **new** attachments, so a moli attachment becomes
+     * `context/external/moli/cx.ext.<key>` while every existing flat
+     * `context/external/cx.ext.<key>` remains readable (and is still classified as external by
+     * prefix).
+     *
+     * @param engine The engine that owns the new attachment, or `null` for the flat layout.
+     * @param externalKey A stable, caller-chosen key that identifies the external browser.
+     * @throws IllegalArgumentException if the key cannot be a portable file name.
+     */
+    fun externalContextDir(engine: EnginePaths?, externalKey: String): Path {
         val safeKey = requireLegalExternalKey(externalKey)
-        return EXTERNAL_CONTEXT_DIR.resolve("${CONTEXT_DIR_PREFIX}ext.$safeKey")
+        val base = engine?.let { EXTERNAL_CONTEXT_DIR.resolve(it.profileDirName) } ?: EXTERNAL_CONTEXT_DIR
+        return base.resolve("${CONTEXT_DIR_PREFIX}ext.$safeKey")
     }
 
     /**
@@ -121,7 +161,20 @@ object ProfilePaths {
         return BrowserFiles.computeNextSequentialContextDir(fingerprint = fingerprint)
     }
 
+    fun createNextSequential(fingerprint: Fingerprint, engine: EnginePaths): Path {
+        return BrowserFiles.computeNextSequentialContextDir(
+            group = "default",
+            engine = engine,
+            fingerprint = fingerprint,
+            maxAgents = 10,
+        )
+    }
+
     fun createRandom(browserType: BrowserType): Path {
         return BrowserFiles.computeRandomTmpContextDir(browserType = browserType)
+    }
+
+    fun createRandom(browserType: BrowserType, engine: EnginePaths): Path {
+        return BrowserFiles.computeRandomTmpContextDir("rand", engine)
     }
 }

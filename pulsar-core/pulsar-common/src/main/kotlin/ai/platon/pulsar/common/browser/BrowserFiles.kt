@@ -49,6 +49,39 @@ object BrowserFiles {
     private val cleanedUserDataDirs = ConcurrentSkipListSet<Path>()
 
     /**
+     * Directory names a context dir may contain as the browser's user data dir.
+     *
+     * Cleanup used to hardcode `PULSAR_CHROME`, so a non-Chromium user data dir was never
+     * removed. Engine providers register their segments here (issue #19) and cleanup matches
+     * every registered name, case-insensitively.
+     * */
+    private val engineDirectoryNames = ConcurrentSkipListSet<String>(String.CASE_INSENSITIVE_ORDER)
+
+    init {
+        // The legacy Chromium directory names are always recognized, even when no provider
+        // has been registered yet (e.g. a standalone cleanup run).
+        registerEngineDirectoryNames(listOf(BrowserType.PULSAR_CHROME.name, "chrome"))
+    }
+
+    /**
+     * Register the directory segments owned by a browser engine so that
+     * [cleanUpContextDir] recognizes the engine's user data dirs.
+     * */
+    @JvmStatic
+    fun registerEngineDirectoryNames(names: Collection<String>) {
+        names.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .forEach { engineDirectoryNames.add(it) }
+    }
+
+    /**
+     * The directory segments cleanup currently recognizes.
+     * */
+    @JvmStatic
+    fun getEngineDirectoryNames(): Set<String> = engineDirectoryNames.toSet()
+
+    /**
      * Compute the next sequential context directory.
      * A typical context directory is like: /tmp/pulsar-vincent/context/group/default/cx.001
      *
@@ -62,9 +95,21 @@ object BrowserFiles {
     fun computeNextSequentialContextDir(
         group: String = "default", fingerprint: Fingerprint = Fingerprint.DEFAULT, maxAgents: Int = 10
     ): Path {
+        return computeNextSequentialContextDir(group, EnginePaths.chromium(), fingerprint, maxAgents)
+    }
+
+    /**
+     * Compute the next sequential context directory for an engine.
+     * A typical context directory is like: /tmp/pulsar-vincent/context/groups/default/moli/cx.001
+     * */
+    @Throws(IOException::class)
+    @Synchronized
+    fun computeNextSequentialContextDir(
+        group: String, engine: EnginePaths, fingerprint: Fingerprint, maxAgents: Int
+    ): Path {
         val lockFile = getContextGroupDirLockFile(group)
         return runWithFileLockWithRetry(lockFile) { channel ->
-            computeNextSequentialContextDir0(group, fingerprint, maxAgents, channel = channel)
+            computeNextSequentialContextDir0(group, engine, fingerprint, maxAgents, channel = channel)
         }
     }
 
@@ -75,6 +120,20 @@ object BrowserFiles {
         // return computeRandomContextDir0(group)
         val lockFile = getTempContextGroupDirLockFile(group)
         return runWithFileLockWithRetry(lockFile) { channel -> computeRandomContextDir0(group, browserType, channel = channel) }
+    }
+
+    /**
+     * Compute a random temporary context directory for an engine.
+     *
+     * The temporary layout is left structurally unchanged in phase 1 (issue #19): adding an
+     * engine segment here would move every existing random path. The engine is only registered
+     * for cleanup.
+     * */
+    @Throws(IOException::class)
+    @Synchronized
+    fun computeRandomTmpContextDir(group: String, engine: EnginePaths): Path {
+        registerEngineDirectoryNames(listOf(engine.sequentialDirName, engine.profileDirName))
+        return computeRandomTmpContextDir(group)
     }
 
     fun clearProcessMarkers(userDataDir: Path) {
@@ -152,9 +211,11 @@ object BrowserFiles {
 
         // a typical path is:
         // %USERPROFILE%\context\groups\rand\PULSAR_CHROME\cx.002\PULSAR_CHROME
+        // or, for a non-Chromium engine:
+        // %USERPROFILE%\context\groups\rand\moli\cx.002\PULSAR_CHROME
         val groupName = contextDir.parent.fileName.toString()
         Files.list(contextDir)
-            .filter { it.fileName.toString().uppercase() == "PULSAR_CHROME" }
+            .filter { it.fileName.toString() in engineDirectoryNames }
             .forEach { dirToDelete ->
                 deleteTemporaryUserDataDirWithLock(groupName, dirToDelete, expiry)
             }
@@ -326,14 +387,17 @@ object BrowserFiles {
     @Throws(IOException::class)
     private fun computeNextSequentialContextDir0(
         group: String,
+        engine: EnginePaths,
         fingerprint: Fingerprint,
         maxAgents: Int,
         channel: FileChannel
     ): Path {
         require(channel.isOpen) { "The lock file channel is closed" }
 
+        registerEngineDirectoryNames(listOf(engine.sequentialDirName, engine.profileDirName))
+
         val prefix = CONTEXT_DIR_PREFIX
-        val contextBaseDir = AppPaths.getContextBaseDir(group, fingerprint.browserType)
+        val contextBaseDir = AppPaths.contextBaseDir(group, engine)
 
         val expectedContextPaths = IntRange(1, maxAgents)
             .map { String.format("%s%03d", prefix, it) }
@@ -356,7 +420,8 @@ object BrowserFiles {
         // Use an atomic counter to cycle through paths round-robin.
         // The counter wraps around via modulo, so it is robust against
         // directories being deleted and recreated (e.g. across test runs).
-        val counter = contextCounters.computeIfAbsent(group) { AtomicInteger(0) }
+        // The key includes the engine so two engines do not share a cursor.
+        val counter = contextCounters.computeIfAbsent("$group/${engine.engineId}") { AtomicInteger(0) }
         val index = counter.getAndUpdate { i -> (i + 1) % paths.size }
 
         // Guard against path list shrinking (e.g. directories deleted externally)

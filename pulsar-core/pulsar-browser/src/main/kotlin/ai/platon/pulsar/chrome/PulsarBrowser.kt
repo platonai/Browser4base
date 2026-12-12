@@ -2,6 +2,7 @@ package ai.platon.pulsar.chrome
 
 import ai.platon.pulsar.chrome.protocol.transport.ChromeImpl
 import ai.platon.pulsar.chrome.protocol.transport.WebSocketChromeImpl
+import ai.platon.pulsar.chrome.provider.ChromeServiceProviders
 import ai.platon.pulsar.api.BrowserProtocol
 import ai.platon.pulsar.chrome.protocol.transport.ChromeImpl.Companion.ABOUT_BLANK_PAGE
 import ai.platon.pulsar.chrome.util.ChromeDriverException
@@ -13,6 +14,8 @@ import ai.platon.pulsar.api.BrowserId
 import ai.platon.pulsar.api.WebDriver
 import ai.platon.pulsar.api.model.BrowserSettings
 import ai.platon.pulsar.api.model.BrowserUnavailableException
+import ai.platon.pulsar.api.model.CdpEndpoint
+import ai.platon.pulsar.api.model.CdpTransportMode
 import ai.platon.pulsar.api.model.WebDriverException
 import ai.platon.pulsar.api.model.BrowserTab
 import ai.platon.pulsar.api.model.DevToolsConfig
@@ -59,6 +62,52 @@ class PulsarBrowser(
 
         /** Upper bound of the probe backoff: a dead tab is still retried once a minute. */
         internal val PAGE_PROBE_BACKOFF_MAX: Duration = Duration.ofSeconds(60)
+
+        /**
+         * A stable external identity key for an endpoint: the caller's key wins, otherwise the
+         * key is derived from the WebSocket URL or the port, matching the flat attach keys.
+         */
+        private fun externalKeyOf(endpoint: CdpEndpoint): String =
+            endpoint.externalKey
+                ?: endpoint.browserWebSocketUrl?.let { WebSocketChromeImpl.externalKeyOf(it) }
+                ?: "attach.port.${endpoint.port}"
+
+        /** The host of an attached browser when the caller only supplies a port. */
+        private const val LOOPBACK_HOST = "localhost"
+
+        /**
+         * Resolve the service of an attached browser by port.
+         *
+         * An explicit `browser.cdp.endpoint` wins over the port, and the transport always comes
+         * from [BrowserSettings.cdpTransport] — never from a raw config read or a hardcoded
+         * mode — so every attach path honors the same capability. Creation goes through the
+         * [ChromeServiceProviders] registry, so a plugin-provided transport works here too.
+         */
+        private fun attachService(port: Int, settings: BrowserSettings): RemoteChrome {
+            settings.cdpEndpoint?.let { return ChromeServiceProviders.create(it, settings) }
+            val endpoint = CdpEndpoint(host = LOOPBACK_HOST, port = port, transportMode = settings.cdpTransport)
+            return ChromeServiceProviders.create(endpoint, settings)
+        }
+
+        /**
+         * Resolve the service of an attached browser by its browser-level socket.
+         *
+         * `HTTP` is meaningless for a socket-only endpoint, so it degrades to
+         * [CdpTransportMode.BROWSER_WS]; every other mode (including
+         * [CdpTransportMode.BROWSER_WS_FLATTEN]) is taken from the settings.
+         */
+        private fun attachService(browserWebSocketUrl: String, settings: BrowserSettings): RemoteChrome {
+            settings.cdpEndpoint?.let { return ChromeServiceProviders.create(it, settings) }
+            val transport = settings.cdpTransport.takeIf { it != CdpTransportMode.HTTP }
+                ?: CdpTransportMode.BROWSER_WS
+            val endpoint = CdpEndpoint(
+                host = WebSocketChromeImpl.hostOf(browserWebSocketUrl),
+                port = WebSocketChromeImpl.portOf(browserWebSocketUrl),
+                browserWebSocketUrl = browserWebSocketUrl.trim(),
+                transportMode = transport,
+            )
+            return ChromeServiceProviders.create(endpoint, settings)
+        }
     }
 
     private val logger = LoggerFactory.getLogger(PulsarBrowser::class.java)
@@ -113,11 +162,14 @@ class PulsarBrowser(
      * identity keyed by the port, so re-connecting to the same browser keeps naming it the same
      * way and no profile directory is ever allocated locally.
      *
+     * The transport mode comes from [BrowserSettings.cdpTransport], and an explicit
+     * `browser.cdp.endpoint` takes precedence over [port].
+     *
      * @param port The remote debugging port of the running browser.
      * @param settings The browser settings.
      * */
     constructor(port: Int, settings: BrowserSettings = BrowserSettings()) :
-            this(BrowserId.external("attach.port.$port"), ChromeImpl(port = port), settings, null)
+            this(BrowserId.external("attach.port.$port"), attachService(port, settings), settings, null)
 
     /**
      * Connect to a Chrome instance that is already running with the DevTools protocol enabled,
@@ -129,7 +181,7 @@ class PulsarBrowser(
      * @param settings The browser settings.
      * */
     constructor(port: Int, id: BrowserId, settings: BrowserSettings = BrowserSettings()) :
-            this(id, ChromeImpl(port = port), settings, null)
+            this(id, attachService(port, settings), settings, null)
 
     /**
      * Connect to an already-running browser through its **browser-level CDP
@@ -147,6 +199,10 @@ class PulsarBrowser(
      * driven through `ws://<host>:<port>/devtools/page/<targetId>` — the
      * per-page socket Chrome serves in both remote-debugging modes.
      *
+     * The transport mode comes from [BrowserSettings.cdpTransport]; `HTTP` degrades to
+     * [CdpTransportMode.BROWSER_WS] because a socket-only endpoint has no HTTP discovery,
+     * and [CdpTransportMode.BROWSER_WS_FLATTEN] keeps one socket for everything.
+     *
      * @param browserWebSocketUrl The browser-level CDP WebSocket URL, e.g.
      *   `ws://127.0.0.1:9222/devtools/browser/<uuid>`.
      * @param settings The browser settings.
@@ -154,11 +210,26 @@ class PulsarBrowser(
     constructor(browserWebSocketUrl: String, settings: BrowserSettings = BrowserSettings()) :
             this(
                 BrowserId.external(WebSocketChromeImpl.externalKeyOf(browserWebSocketUrl)),
-                WebSocketChromeImpl(
-                    host = WebSocketChromeImpl.hostOf(browserWebSocketUrl),
-                    port = WebSocketChromeImpl.portOf(browserWebSocketUrl),
-                    browserWebSocketUrl = browserWebSocketUrl.trim(),
-                ),
+                attachService(browserWebSocketUrl, settings),
+                settings,
+                null
+            )
+
+    /**
+     * Connect to a CDP endpoint using the capability-based [ChromeServiceProvider] registry
+     * (issue #20).
+     *
+     * `endpoint.transportMode` decides how the browser is driven:
+     * `HTTP` (Chromium discovery), `BROWSER_WS` (browser socket + per-page sockets) or
+     * `BROWSER_WS_FLATTEN` (one socket, `Target.attachToTarget` sessions).
+     *
+     * @param endpoint The CDP endpoint.
+     * @param settings The browser settings.
+     * */
+    constructor(endpoint: CdpEndpoint, settings: BrowserSettings = BrowserSettings()) :
+            this(
+                BrowserId.external(externalKeyOf(endpoint)),
+                ChromeServiceProviders.create(endpoint, settings),
                 settings,
                 null
             )

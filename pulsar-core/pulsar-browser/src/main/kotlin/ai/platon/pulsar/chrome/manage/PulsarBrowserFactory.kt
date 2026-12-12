@@ -4,22 +4,32 @@ import ai.platon.pulsar.api.ChromeOptions
 import ai.platon.pulsar.api.LauncherOptions
 import ai.platon.pulsar.api.Browser
 import ai.platon.pulsar.api.BrowserId
+import ai.platon.pulsar.api.BrowserLauncher
+import ai.platon.pulsar.api.engine.BrowserEngineProvider
+import ai.platon.pulsar.api.engine.BrowserEngineRegistry
 import ai.platon.pulsar.api.model.BrowserLaunchException
 import ai.platon.pulsar.api.model.BrowserSettings
 import ai.platon.pulsar.api.manage.AbstractBrowserFactory
 import ai.platon.pulsar.common.browser.BrowserType
+import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_ENGINE
 import ai.platon.pulsar.common.config.ImmutableConfig
 
 /**
- * A factory to create browser instances.
+ * The forwarding factory used when the product wants the engine resolved from configuration.
+ *
+ * It is the Chromium factory for an unset/`chrome` engine and delegates to the registered
+ * provider for any other engine, so no engine name is baked into the factory.
  * */
 class PulsarBrowserFactory(
     conf: ImmutableConfig = ImmutableConfig(),
     settings: BrowserSettings = BrowserSettings(conf),
 ) : AbstractBrowserFactory(conf, settings) {
-    private val launcher = PulsarBrowserLauncher()
+    private val engine: BrowserEngineProvider = BrowserEngineRegistry.resolve(conf[BROWSER_ENGINE])
 
-    val browserType = BrowserType.PULSAR_CHROME
+    private val launcher: BrowserLauncher = engine.createLauncher(conf, settings)
+        ?: throw BrowserLaunchException("The browser engine '${engine.engineId}' cannot launch browsers")
+
+    val browserType: BrowserType = engine.browserType
 
     /**
      * Connect to a browser instance, the browser instance should be open with Chrome devtools open.
@@ -46,33 +56,49 @@ class PulsarBrowserFactory(
      * */
     @Throws(BrowserLaunchException::class)
     override fun launchSystemDefaultBrowser(): Browser =
-        launcher.launch(BrowserId.createSystemDefault(), LauncherOptions(settings), ChromeOptions())
+        launcher.launch(BrowserId.createSystemDefault(browserType), LauncherOptions(settings), ChromeOptions())
 
     /**
      * Launch the default browser, notice, the default browser is not the one you used daily.
      * */
     @Throws(BrowserLaunchException::class)
     override fun launchDefaultBrowser(): Browser =
-        launcher.launch(BrowserId.createDefault(), LauncherOptions(settings), ChromeOptions())
+        launcher.launch(
+            BrowserId.createDefault(browserType, engine.enginePaths),
+            LauncherOptions(settings),
+            ChromeOptions(),
+        )
 
     /**
      * Launch the prototype browser, the prototype browser is a browser instance with default settings.
      * */
     @Throws(BrowserLaunchException::class)
     override fun launchPrototypeBrowser(): Browser =
-        launcher.launch(BrowserId.createPrototype(), LauncherOptions(settings), ChromeOptions())
+        launcher.launch(
+            BrowserId.createPrototype(browserType, engine.enginePaths),
+            LauncherOptions(settings),
+            ChromeOptions(),
+        )
 
     /**
      * Launch the next sequential browser, the browser's user data dir rotates between a group of dirs.
      * */
     @Throws(BrowserLaunchException::class)
     override fun launchNextSequentialBrowser(): Browser =
-        launcher.launch(BrowserId.createNextSequential(), LauncherOptions(settings), ChromeOptions())
+        launcher.launch(
+            BrowserId.createNextSequential(browserType, engine.enginePaths),
+            LauncherOptions(settings),
+            ChromeOptions(),
+        )
 
     /**
      * Launch a random temporary browser, the browser's user data dir is a random temporary dir.
      * */
     @Throws(BrowserLaunchException::class)
     override fun launchRandomTempBrowser(): Browser =
-        launcher.launch(BrowserId.createRandomTemp(), LauncherOptions(settings), ChromeOptions())
+        launcher.launch(
+            BrowserId.createRandomTemp(browserType, engine.enginePaths),
+            LauncherOptions(settings),
+            ChromeOptions(),
+        )
 }
