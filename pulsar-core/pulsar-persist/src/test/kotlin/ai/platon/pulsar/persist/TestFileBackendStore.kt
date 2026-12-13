@@ -4,6 +4,7 @@ import ai.platon.pulsar.common.AppPaths
 import ai.platon.pulsar.common.config.VolatileConfig
 import ai.platon.pulsar.common.urls.URLUtils
 import ai.platon.pulsar.persist.gora.FileBackendPageStore
+import ai.platon.pulsar.persist.gora.generated.GWebPage
 import ai.platon.pulsar.persist.model.GoraWebPage
 import ai.platon.pulsar.test.TestUrls
 import org.apache.commons.io.FileUtils
@@ -92,5 +93,60 @@ class TestFileBackendStore {
         val group3 = loadedPage3.ensurePageModel().findGroup(groupId)
         assertNotNull(group3)
         assertNull(group3["c"])
+    }
+
+    @Test
+    fun twoFileUrlsInTheSameDirectoryDoNotShareOnePath() {
+        val urlA = "file:///D:/probe/a.html"
+        val urlB = "file:///D:/probe/b.html"
+
+        val pathA = store.getPersistPath(urlA, ".html")
+        val pathB = store.getPersistPath(urlB, ".html")
+        assertEquals(pathA.parent, pathB.parent)
+        assertNotEquals(pathA, pathB)
+        // The lookup url is reconstructed from the reversed key, so both spellings must agree
+        assertEquals(pathA, store.getPersistPath("file:/D:/probe/a.html", ".html"))
+
+        store.put(URLUtils.reverseUrl(urlA), newFilePage(urlA, "<html><head><title>a</title></head></html>"))
+        store.put(URLUtils.reverseUrl(urlB), newFilePage(urlB, "<html><head><title>b</title></head></html>"))
+
+        assertTrue { Files.exists(pathA) }
+        assertTrue { Files.exists(pathB) }
+
+        // A fresh store instance has an empty in-memory map, so it can only read from the files
+        val reloaded = FileBackendPageStore(persistDirectory)
+        val pageA = reloaded.readHtml(URLUtils.reverseUrl(urlA))
+        val pageB = reloaded.readHtml(URLUtils.reverseUrl(urlB))
+
+        assertNotNull(pageA)
+        assertNotNull(pageB)
+        assertTrue { pageA.contentString().contains("<title>a</title>") }
+        assertTrue { pageB.contentString().contains("<title>b</title>") }
+
+        val avroA = reloaded.readAvro(URLUtils.reverseUrl(urlA))
+        val avroB = reloaded.readAvro(URLUtils.reverseUrl(urlB))
+        assertNotNull(avroA)
+        assertNotNull(avroB)
+        assertTrue { avroA.contentString().contains("<title>a</title>") }
+        assertTrue { avroB.contentString().contains("<title>b</title>") }
+    }
+
+    @Test
+    fun unparsableUrlFailsLoudlyInsteadOfAliasing() {
+        assertFailsWith<IllegalArgumentException> {
+            store.getPersistPath("D:\\probe\\a.html", ".html")
+        }
+    }
+
+    private fun newFilePage(url: String, content: String): GWebPage {
+        val page = GoraWebPage.newWebPage(url, VolatileConfig.UNSAFE)
+        page.location = url
+        page.setStringContent(content)
+        return page.unbox()
+    }
+
+    private fun GWebPage.contentString(): String {
+        val buffer = content ?: return ""
+        return String(buffer.array(), buffer.arrayOffset(), buffer.limit())
     }
 }

@@ -8,6 +8,7 @@ import ai.platon.pulsar.common.urls.URLUtils
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.apache.commons.codec.digest.DigestUtils
 import org.apache.commons.lang3.RandomStringUtils
+import java.net.URI
 import java.net.URL
 import java.nio.file.Files
 import java.nio.file.Path
@@ -15,6 +16,7 @@ import java.nio.file.Paths
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.util.Locale
 import kotlin.io.path.exists
 import kotlin.io.path.getLastModifiedTime
 import kotlin.io.path.isDirectory
@@ -438,7 +440,11 @@ object AppPaths {
      * */
     fun fromHost(url: URL): String {
         var host = url.host
-        host = if (Strings.isIpLike(host) || Strings.isIpPortLike(host) || host == "localhost") {
+        host = if (host.isBlank()) {
+            // A host-less url such as file:/D:/probe/a.html has no authority to bucket on.
+            // Use the scheme instead of collapsing every such url into "unknown".
+            url.protocol.lowercase(Locale.ROOT).ifBlank { "unknown" }
+        } else if (Strings.isIpLike(host) || Strings.isIpPortLike(host) || host == "localhost") {
             host
         } else {
             runCatching { "http://$host".toHttpUrlOrNull()?.topPrivateDomain() }.getOrNull() ?: "unknown"
@@ -451,22 +457,44 @@ object AppPaths {
      * Create a filename compatible string from the given url.
      * */
     fun fromHost(url: String): String {
-        val u = URLUtils.getURLOrNull2(url) ?: return "unknown"
-        return fromHost(u)
+        return pathComponentOrNull(url) ?: "unknown"
+    }
+
+    /**
+     * Returns the path component of the given url, or null if the url can not be mapped to one.
+     *
+     * http(s) urls are bucketed by host. Host-less urls that still carry a scheme, e.g.
+     * `file:/D:/probe/a.html`, are bucketed by the scheme, so that distinct local files
+     * do not share a single path component.
+     * */
+    private fun pathComponentOrNull(url: String): String? {
+        URLUtils.getURLOrNull2(url)?.let { return fromHost(it) }
+
+        val scheme = runCatching { URI(url).scheme }.getOrNull()?.lowercase(Locale.ROOT)
+        return scheme?.takeIf { it.isNotBlank() }
     }
 
     @Deprecated("Use AppPaths.fromHost instead", replaceWith = ReplaceWith("AppPaths.fromHost(url)"))
     fun fromDomain(url: String) = fromHost(url)
 
     /**
-     * Create a filename compatible string from the given uri.
+     * Create a filename compatible string from the given uri, or null if the uri can not be
+     * mapped to a unique filename.
      * */
-    fun fromUri(uri: String, prefix: String = "", suffix: String = ""): String {
-        val u = URLUtils.getURLOrNull2(uri) ?: return "${prefix}unknown$suffix"
-
-        val dirForDomain = fromHost(u)
+    fun fromUriOrNull(uri: String, prefix: String = "", suffix: String = ""): String? {
+        val dirForDomain = pathComponentOrNull(uri) ?: return null
         val fileId = md5Hex(uri)
         return "$prefix$dirForDomain-$fileId$suffix"
+    }
+
+    /**
+     * Create a filename compatible string from the given uri.
+     *
+     * Note: an uri that can not be mapped to a unique filename falls back to `unknown`,
+     * which is not unique. Callers that require uniqueness should use [fromUriOrNull].
+     * */
+    fun fromUri(uri: String, prefix: String = "", suffix: String = ""): String {
+        return fromUriOrNull(uri, prefix, suffix) ?: "${prefix}unknown$suffix"
     }
 
     fun fromTime(time: LocalDateTime): String {

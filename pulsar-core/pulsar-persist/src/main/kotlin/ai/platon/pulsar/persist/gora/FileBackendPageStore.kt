@@ -187,8 +187,15 @@ class FileBackendPageStore(
     }
 
     fun getPersistPath(url: String, suffix: String): Path {
-        val directory = getPersistDirectory(url)
-        val filename = AppPaths.fromUri(url, "", suffix)
+        // The same page can be spelled differently: the lookup url is reconstructed from the
+        // reversed key (file:///D:/a.html) while the page keeps its normalized url
+        // (file:/D:/a.html). Normalize first, so reads and writes land on the same file.
+        val canonicalUrl = URLUtils.normalizeOrNull(url) ?: url
+        // A store path must be unique per url. The "unknown" fallback would alias every url
+        // that can not be mapped onto one file, so different pages silently overwrite each other.
+        val filename = AppPaths.fromUriOrNull(canonicalUrl, "", suffix)
+            ?: throw IllegalArgumentException("Page store path is not unique for url: $url")
+        val directory = getPersistDirectory(canonicalUrl)
         return directory.resolve(filename)
     }
 
@@ -218,6 +225,8 @@ class FileBackendPageStore(
             it.fetchInterval = ChronoUnit.DECADES.duration
             it.fetchTime = lastModified + it.fetchInterval
             it.protocolStatus = ProtocolStatus.STATUS_SUCCESS
+            // The html file is the only source here, there is no avro record to read the length from
+            it.originalContentLength = content.size.toLong()
         }
 
         page.content = ByteBuffer.wrap(content)

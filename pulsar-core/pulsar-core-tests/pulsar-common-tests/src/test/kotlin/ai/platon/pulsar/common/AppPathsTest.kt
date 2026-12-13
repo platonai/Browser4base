@@ -3,6 +3,9 @@ package ai.platon.pulsar.common
 import ai.platon.pulsar.common.AppPaths.fromHost
 import ai.platon.pulsar.common.AppPaths.fromUri
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
 import java.net.URI
@@ -62,6 +65,30 @@ class AppPathsTest {
 
         // 只有后缀
         assertEquals("baidu-com-ddcd696103c7865a3301ac293b27c55c-post", fromUri("http://www.baidu.com/some/path?query=param", "", "-post"))
+    }
+
+    @Test
+        @DisplayName("test host-less file urls are bucketed by scheme and keep unique names")
+    fun testFileUrlPathComponents() {
+        val a = "file:///D:/probe/a.html"
+        val b = "file:///D:/probe/b.html"
+
+        assertEquals("file", fromHost(a))
+        assertEquals("file", fromHost(b))
+        assertEquals("file", fromHost(URI.create(a).toURL()))
+
+        assertEquals("file-${AppPaths.md5Hex(a)}.html", fromUri(a, "", ".html"))
+        assertEquals("file-${AppPaths.md5Hex(b)}.html", fromUri(b, "", ".html"))
+        assertNotEquals(fromUri(a, "", ".html"), fromUri(b, "", ".html"))
+    }
+
+    @Test
+        @DisplayName("test fromUriOrNull rejects urls that can not be mapped to a unique name")
+    fun testFromUriOrNull() {
+        assertNotNull(AppPaths.fromUriOrNull("file:///D:/probe/a.html"))
+        assertNull(AppPaths.fromUriOrNull("invalid-url"))
+        // fromUri keeps the legacy, non-unique fallback for other call sites
+        assertEquals("unknown.html", fromUri("invalid-url", "", ".html"))
     }
 
 
