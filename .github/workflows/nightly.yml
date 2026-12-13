@@ -21,6 +21,10 @@ jobs:
   ci-build:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      # Keep CI explicit about --no-sandbox instead of relying on runner sandbox support.
+      # See issue #14.
+      BROWSER_LAUNCH_NO_SANDBOX: 'true'
 
     outputs:
       test_results: ${{ steps.tests.outputs.test_status }}
@@ -95,6 +99,9 @@ jobs:
   coverage-report:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    env:
+      # E2E also launches Chrome; keep --no-sandbox explicit like the test job. See issue #14.
+      BROWSER_LAUNCH_NO_SANDBOX: 'true'
 
     steps:
       - name: Checkout repository

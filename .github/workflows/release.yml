@@ -36,6 +36,10 @@ env:
 jobs:
   ci-build:
     runs-on: ubuntu-latest
+    env:
+      # Keep release tests explicit about --no-sandbox instead of relying on runner support.
+      # See issue #14.
+      BROWSER_LAUNCH_NO_SANDBOX: 'true'
 
     outputs:
       version: ${{ steps.version.outputs.version }}

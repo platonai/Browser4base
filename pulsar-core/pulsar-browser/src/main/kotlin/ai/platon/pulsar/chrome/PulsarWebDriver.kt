@@ -238,7 +238,14 @@ open class PulsarWebDriver constructor(
     private val emulator get() = EmulationHandler(browserProtocol, keyboard, mouse)
 
     private val rpc = RobustRPC(this)
-    private val networkManager by lazy { NetworkManager(rpc, browserProtocol, browser.chrome is ExtensionChromeService) }
+    private val networkManager by lazy {
+        NetworkManager(
+            rpc,
+            browserProtocol,
+            browser.chrome is ExtensionChromeService,
+            settings.launchConfig.ignoreCertificateErrors
+        )
+    }
     private val messageWriter = MultiSinkMessageWriter()
 
     /**

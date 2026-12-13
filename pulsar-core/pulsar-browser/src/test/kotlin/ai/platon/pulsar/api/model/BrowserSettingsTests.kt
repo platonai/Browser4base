@@ -230,6 +230,51 @@ class BrowserSettingsTests {
     }
 
     @Test
+    @DisplayName("certificate errors are not ignored by default and can be opted in")
+    fun testIgnoreCertificateErrorsDefaultAndOptIn() {
+        val plain = MutableConfig()
+        plain[CapabilityTypes.BROWSER_LAUNCH_USER_AGENT_STEALTH] = "false"
+        val defaultSettings = BrowserSettings(plain)
+
+        assertEquals(false, defaultSettings.launchConfig.ignoreCertificateErrors)
+        assertTrue(
+            "--ignore-certificate-errors" !in defaultSettings.createChromeOptions(emptyMap()).toList(),
+            "certificate errors must not be ignored unless configured"
+        )
+
+        val optedIn = MutableConfig()
+        optedIn[CapabilityTypes.BROWSER_LAUNCH_USER_AGENT_STEALTH] = "false"
+        optedIn[CapabilityTypes.BROWSER_LAUNCH_IGNORE_CERTIFICATE_ERRORS] = "true"
+        val settings = BrowserSettings(optedIn)
+
+        assertEquals(true, settings.launchConfig.ignoreCertificateErrors)
+        assertTrue(
+            "--ignore-certificate-errors" in settings.createChromeOptions(emptyMap()).toList(),
+            "the opt-in key must reach the command line"
+        )
+    }
+
+    @Test
+    @DisplayName("no-sandbox follows the launch config and an explicit key wins")
+    fun testNoSandboxFollowsLaunchConfig() {
+        val forcedOn = MutableConfig()
+        forcedOn[CapabilityTypes.BROWSER_LAUNCH_USER_AGENT_STEALTH] = "false"
+        forcedOn[CapabilityTypes.BROWSER_LAUNCH_NO_SANDBOX] = "true"
+        val onSettings = BrowserSettings(forcedOn)
+
+        assertTrue(onSettings.noSandbox)
+        assertTrue("--no-sandbox" in onSettings.createChromeOptions(emptyMap()).toList())
+
+        val forcedOff = MutableConfig()
+        forcedOff[CapabilityTypes.BROWSER_LAUNCH_USER_AGENT_STEALTH] = "false"
+        forcedOff[CapabilityTypes.BROWSER_LAUNCH_NO_SANDBOX] = "false"
+        val offSettings = BrowserSettings(forcedOff)
+
+        assertEquals(false, offSettings.noSandbox)
+        assertTrue("--no-sandbox" !in offSettings.createChromeOptions(emptyMap()).toList())
+    }
+
+    @Test
     @DisplayName("a configured user agent is passed to Chrome with the headless token reduced")
     fun testConfiguredUserAgentIsReducedAndPassed() {
         val conf = MutableConfig()

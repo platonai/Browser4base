@@ -27,6 +27,10 @@ env:
 jobs:
   ci-build:
     runs-on: ubuntu-latest
+    env:
+      # ubuntu-latest is not root/container/WSL, so the launch default is now sandbox-on.
+      # Keep CI explicit so it does not depend on runner sandbox support. See issue #14.
+      BROWSER_LAUNCH_NO_SANDBOX: 'true'
 
     outputs:
       image_tag: ${{ steps.build.outputs.image_tag }}

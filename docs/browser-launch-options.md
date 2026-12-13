@@ -44,7 +44,8 @@ browser.launch.chrome.args=--disable-features=Translate --proxy-server="http=foo
 | Key | Chrome switch | Default |
 |-----|---------------|---------|
 | `browser.launch.chrome.args` | free-form | (empty) |
-| `browser.launch.no.sandbox` | `--no-sandbox` | `true` |
+| `browser.launch.no.sandbox` | `--no-sandbox` | detected¹ |
+| `browser.launch.ignore.certificate.errors` | `--ignore-certificate-errors` + CDP `Security.setIgnoreCertificateErrors` | `false` |
 | `browser.launch.window.position` | `--window-position` | `0,0` |
 | `browser.display.mode` | `--headless` when `HEADLESS` | `GUI` |
 | `browser.launch.user.agent` | `--user-agent` | (empty → derived) |
@@ -59,6 +60,17 @@ browser.launch.chrome.args=--disable-features=Translate --proxy-server="http=foo
 | `browser.launch.register.script.once` | *(script injection strategy)* | `true` |
 | `browser.profile.mode` | which profile a session's browser uses | `DEFAULT` |
 | `browser.max.open.tabs` | tabs per browser context | `8` |
+
+¹ `browser.launch.no.sandbox` defaults to `true` only when Chrome's sandbox cannot be used:
+Linux **and** running as root, inside a container, or inside WSL. On a normal desktop it
+defaults to `false`. Set the key explicitly to override the detection in either direction.
+The detection is applied by the standard launch line (`BrowserSettings.createChromeOptions`);
+a caller that builds a bare `ChromeOptions` and launches it directly must set the flag itself.
+
+`--ignore-certificate-errors` is deliberately **not** forced: it makes invalid-certificate
+subresources load normally, which a page can observe. The dedicated key enables it, and it also
+controls the session-level `Security.setIgnoreCertificateErrors` call (`NetworkManager`), so one
+switch covers both paths.
 
 The browser **binary** is chosen by the `chrome.path` system property (`-Dchrome.path=/opt/chrome/chrome`),
 then by the built-in search paths.
@@ -86,8 +98,10 @@ Forced by `BrowserSettings.createChromeOptions()` in the standard launch line:
 
 Use the dedicated keys above, or the programmatic APIs below, to change them.
 
-`--disable-gpu`, `--hide-scrollbars` and `--mute-audio` are deliberately **not** forced, so
-`browser.launch.chrome.args` *can* set them.
+`--disable-gpu`, `--hide-scrollbars`, `--mute-audio` and `--ignore-certificate-errors` are
+deliberately **not** forced, so `browser.launch.chrome.args` *can* set them. Prefer the
+dedicated key for certificate errors: it also switches the CDP `Security.setIgnoreCertificateErrors`
+session path.
 
 ## 3. Context / manager: standard launch line + extras
 

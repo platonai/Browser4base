@@ -234,10 +234,21 @@ public interface CapabilityTypes {
      * */
     String BROWSER_REUSE_RECOVERED_DRIVERS = "browser.reuse.recovered.drivers";
     /**
-     * Add a --no-sandbox flag to launch the chrome if we are running inside a virtual machine,
-     * for example, VirtualBox, VMware or WSL
+     * Add a --no-sandbox flag to launch the chrome.
+     *
+     * When not configured, the default is the environment check: true on Linux when running as
+     * root, inside a container, or inside WSL, where Chrome cannot use its sandbox. An explicit
+     * value always wins.
      * */
     String BROWSER_LAUNCH_NO_SANDBOX = "browser.launch.no.sandbox";
+    /**
+     * The --ignore-certificate-errors Chrome argument, default is false so Chrome decides.
+     *
+     * Forcing it makes every subresource with an invalid certificate load normally, which a page
+     * can observe. It also disables the session-level {@code Security.setIgnoreCertificateErrors}
+     * path unless this key is enabled.
+     */
+    String BROWSER_LAUNCH_IGNORE_CERTIFICATE_ERRORS = "browser.launch.ignore.certificate.errors";
     String BROWSER_LAUNCH_SUPERVISOR_PROCESS = "browser.launch.supervisor.process";
     String BROWSER_LAUNCH_SUPERVISOR_PROCESS_ARGS = "browser.launch.supervisor.process.args";
     /**

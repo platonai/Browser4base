@@ -507,9 +507,12 @@ open class BrowserSettings constructor(
 
     /**
      * Add a --no-sandbox flag to launch the chrome if we are running inside a virtual machine,
-     * for example, virtualbox, vmware or WSL
+     * for example, virtualbox, vmware or WSL.
+     *
+     * The value comes from [ChromeLaunchConfig.noSandbox]: the environment is detected
+     * (Linux root/container/WSL) and an explicit `browser.launch.no.sandbox` always wins.
      * */
-    val noSandbox get() = config.getBoolean(BROWSER_LAUNCH_NO_SANDBOX, true)
+    val noSandbox get() = launchConfig.noSandbox
 
     /**
      * The browser's display mode, can be one of the following values:
@@ -722,6 +725,7 @@ open class BrowserSettings constructor(
         chromeOptions.disableGpu = launchConfig.disableGpu
         chromeOptions.hideScrollbars = launchConfig.hideScrollbars
         chromeOptions.muteAudio = launchConfig.muteAudio
+        chromeOptions.ignoreCertificateErrors = launchConfig.ignoreCertificateErrors
 
         // Replace the HeadlessChrome token at launch: the only mechanism that reaches every
         // JavaScript scope (page, iframes, dedicated/shared/service workers) while leaving the

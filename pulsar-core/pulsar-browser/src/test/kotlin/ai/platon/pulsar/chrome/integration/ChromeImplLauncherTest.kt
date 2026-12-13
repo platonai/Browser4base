@@ -32,7 +32,7 @@ class ChromeImplLauncherTest {
             |--disable-client-side-phishing-detection --disable-hang-monitor
             |--disable-popup-blocking --disable-prompt-on-repost --disable-sync --disable-translate
             |--disable-blink-features=AutomationControlled --metrics-recording-only
-            |--safebrowsing-disable-auto-update --no-sandbox --ignore-certificate-errors
+            |--safebrowsing-disable-auto-update --no-sandbox
             |--window-size=1920,1080 --pageLoadStrategy=none --throwExceptionOnScriptError=true
             |--user-data-dir=/home/vincent/tmp/pulsar-vincent/context/cx.2zmmAe40/pulsar_chrome
         """.trimMargin().replace("\n", " ")

@@ -1,8 +1,11 @@
 package ai.platon.pulsar.api
 
+import ai.platon.pulsar.common.Runtimes
 import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_LAUNCH_DISABLE_GPU
 import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_LAUNCH_HIDE_SCROLLBARS
+import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_LAUNCH_IGNORE_CERTIFICATE_ERRORS
 import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_LAUNCH_MUTE_AUDIO
+import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_LAUNCH_NO_SANDBOX
 import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_LAUNCH_PAGE_LOAD_STRATEGY
 import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_LAUNCH_REGISTER_SCRIPT_ONCE
 import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_LAUNCH_RUNTIME_ENABLE
@@ -79,7 +82,16 @@ object ChromeDefaults {
     const val METRICS_RECORDING_ONLY = true
     const val SAFEBROWSING_DISABLE_AUTO_UPDATE = true
     const val NO_SANDBOX = false
-    const val IGNORE_CERTIFICATE_ERRORS = true
+    /**
+     * `--ignore-certificate-errors` is **not** forced by default.
+     *
+     * Forcing it makes every invalid-certificate subresource load normally, which a page can
+     * observe, and it also disabled the session-level `Security.setIgnoreCertificateErrors`
+     * path unconditionally. Enable it per deployment with
+     * `browser.launch.ignore.certificate.errors=true` when a scraper really has to traverse a
+     * bad certificate. See issue #14.
+     */
+    const val IGNORE_CERTIFICATE_ERRORS = false
     const val REMOTE_ALLOW_ORIGINS = "*"
 
     // ------------------------------------------------------------------
@@ -218,6 +230,22 @@ data class ChromeLaunchConfig(
      * navigation, each re-running on every later document. See issue #11 section 4.
      */
     val registerScriptOnce: Boolean = ChromeDefaults.REGISTER_SCRIPT_ONCE,
+    /**
+     * Value of --no-sandbox, config key browser.launch.no.sandbox.
+     *
+     * Defaults to the environment check: Linux and running as root, inside a container, or
+     * inside WSL, where Chrome cannot start with its sandbox. An explicit config value always
+     * wins. See issue #14.
+     */
+    val noSandbox: Boolean = ChromeDefaults.NO_SANDBOX || Runtimes.isNoSandboxRequired(),
+    /**
+     * Value of --ignore-certificate-errors and the session-level
+     * `Security.setIgnoreCertificateErrors` switch, config key
+     * browser.launch.ignore.certificate.errors. **Off by default.**
+     *
+     * Ignoring certificate errors is page-observable, so it is opt-in only. See issue #14.
+     */
+    val ignoreCertificateErrors: Boolean = ChromeDefaults.IGNORE_CERTIFICATE_ERRORS,
 ) {
     companion object {
         /**
@@ -243,6 +271,14 @@ data class ChromeLaunchConfig(
             disableGpu = config.getBoolean(BROWSER_LAUNCH_DISABLE_GPU, ChromeDefaults.DISABLE_GPU),
             hideScrollbars = config.getBoolean(BROWSER_LAUNCH_HIDE_SCROLLBARS, ChromeDefaults.HIDE_SCROLLBARS),
             muteAudio = config.getBoolean(BROWSER_LAUNCH_MUTE_AUDIO, ChromeDefaults.MUTE_AUDIO),
+            noSandbox = config.getBoolean(
+                BROWSER_LAUNCH_NO_SANDBOX,
+                ChromeDefaults.NO_SANDBOX || Runtimes.isNoSandboxRequired()
+            ),
+            ignoreCertificateErrors = config.getBoolean(
+                BROWSER_LAUNCH_IGNORE_CERTIFICATE_ERRORS,
+                ChromeDefaults.IGNORE_CERTIFICATE_ERRORS
+            ),
             runtimeEnable = config.getBoolean(BROWSER_LAUNCH_RUNTIME_ENABLE, ChromeDefaults.RUNTIME_ENABLE),
             registerScriptOnce = config.getBoolean(
                 BROWSER_LAUNCH_REGISTER_SCRIPT_ONCE,

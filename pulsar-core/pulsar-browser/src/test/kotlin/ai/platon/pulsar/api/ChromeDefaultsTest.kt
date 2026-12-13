@@ -1,5 +1,6 @@
 package ai.platon.pulsar.api
 
+import ai.platon.pulsar.common.Runtimes
 import ai.platon.pulsar.common.config.CapabilityTypes
 import ai.platon.pulsar.common.config.MutableConfig
 import kotlin.test.Test
@@ -66,5 +67,32 @@ class ChromeDefaultsTest {
         conf[CapabilityTypes.BROWSER_LAUNCH_RUNTIME_ENABLE] = "true"
 
         assertEquals(true, ChromeLaunchConfig.load(conf).runtimeEnable)
+    }
+
+    @Test
+    fun testIgnoreCertificateErrorsIsOffByDefaultAndCanBeOptedIn() {
+        // Ignoring certificate errors loads invalid-certificate subresources, which a page can
+        // observe. It must not be forced; the key is the opt-in. See issue #14.
+        assertEquals(false, ChromeDefaults.IGNORE_CERTIFICATE_ERRORS)
+        assertEquals(false, ChromeLaunchConfig.load(MutableConfig()).ignoreCertificateErrors)
+
+        val conf = MutableConfig()
+        conf[CapabilityTypes.BROWSER_LAUNCH_IGNORE_CERTIFICATE_ERRORS] = "true"
+
+        assertEquals(true, ChromeLaunchConfig.load(conf).ignoreCertificateErrors)
+    }
+
+    @Test
+    fun testNoSandboxConfigOverridesEnvironmentDetection() {
+        val conf = MutableConfig()
+        conf[CapabilityTypes.BROWSER_LAUNCH_NO_SANDBOX] = "true"
+        assertEquals(true, ChromeLaunchConfig.load(conf).noSandbox)
+
+        conf[CapabilityTypes.BROWSER_LAUNCH_NO_SANDBOX] = "false"
+        assertEquals(false, ChromeLaunchConfig.load(conf).noSandbox)
+
+        // Without the key the constructor default is the environment check, not a literal true.
+        // Use the data class default, not load(): environments such as CI may set the key.
+        assertEquals(Runtimes.isNoSandboxRequired(), ChromeLaunchConfig().noSandbox)
     }
 }

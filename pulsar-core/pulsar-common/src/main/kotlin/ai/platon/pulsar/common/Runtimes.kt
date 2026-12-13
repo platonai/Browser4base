@@ -448,6 +448,62 @@ object Runtimes {
         }
     }
 
+    /**
+     * Check if the current process runs as root, where Chrome refuses to start with its sandbox.
+     * */
+    fun isRunningAsRoot(): Boolean {
+        return heavyOperationResultCache.computeIfAbsent("isRunningAsRoot") { isRunningAsRootRT() } == true
+    }
+
+    fun isRunningAsRootRT(): Boolean {
+        if (!SystemUtils.IS_OS_LINUX) {
+            return false
+        }
+        return try {
+            Files.readAllLines(Paths.get("/proc/self/status"))
+                .firstOrNull { it.startsWith("Uid:") }
+                ?.trim()
+                ?.split(Regex("\\s+"))
+                ?.getOrNull(1) == "0"
+        } catch (e: Exception) {
+            System.getProperty("user.name") == "root"
+        }
+    }
+
+    /**
+     * Check if the current process runs inside WSL, where the Chrome sandbox is usually unusable.
+     * */
+    fun isRunningInWsl(): Boolean {
+        return heavyOperationResultCache.computeIfAbsent("isRunningInWsl") { isRunningInWslRT() } == true
+    }
+
+    fun isRunningInWslRT(): Boolean {
+        if (!SystemUtils.IS_OS_LINUX) {
+            return false
+        }
+        return try {
+            Files.readAllLines(Paths.get("/proc/version"))
+                .any { it.contains("microsoft", ignoreCase = true) }
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Whether `--no-sandbox` is required for Chrome to start in this environment: Linux and
+     * running as root, inside a container, or inside WSL.
+     *
+     * This is the default for `browser.launch.no.sandbox`; an explicit config value always wins.
+     * */
+    fun isNoSandboxRequired(): Boolean {
+        return heavyOperationResultCache.computeIfAbsent("isNoSandboxRequired") { isNoSandboxRequiredRT() } == true
+    }
+
+    fun isNoSandboxRequiredRT(): Boolean {
+        return SystemUtils.IS_OS_LINUX
+            && (isRunningAsRoot() || isRunningInDocker() || isRunningInWsl())
+    }
+
     fun supportHeadedBrowser(): Boolean {
         return heavyOperationResultCache.computeIfAbsent("supportHeadedChromium") { supportHeadedChromiumRT() } == true
     }

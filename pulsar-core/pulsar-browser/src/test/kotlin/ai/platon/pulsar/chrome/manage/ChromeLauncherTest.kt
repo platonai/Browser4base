@@ -172,5 +172,23 @@ class ChromeLauncherTest {
         assertTrue(chromeOptions.toList().contains("--no-sandbox"))
         assertTrue(chromeOptions.toList().none { it.startsWith("--disable-features=Translate") })
     }
+
+    @Test
+    fun testConfiguredIgnoreCertificateErrorsArgumentIsHonoured() {
+        // The program no longer effectively sets --ignore-certificate-errors, so a raw
+        // configured argument takes effect. See issue #14.
+        val conf = MutableConfig()
+        conf[CapabilityTypes.BROWSER_LAUNCH_CHROME_ARGS] = "--ignore-certificate-errors"
+        val launcher = ChromeLauncher(
+            userDataDir = Files.createTempDirectory("chrome-launcher-test-").resolve("profile"),
+            options = LauncherOptions(BrowserSettings(conf))
+        )
+
+        val chromeOptions = ChromeOptions()
+        launcher.applyConfiguredArguments(chromeOptions)
+
+        assertTrue(chromeOptions.toList().contains("--ignore-certificate-errors"))
+        assertTrue(ChromeOptions().toList().none { it == "--ignore-certificate-errors" })
+    }
 }
 

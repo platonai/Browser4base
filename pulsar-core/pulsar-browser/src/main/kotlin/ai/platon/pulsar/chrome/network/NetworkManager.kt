@@ -28,6 +28,13 @@ class NetworkManager(
      * be skipped.
      */
     private val isExtensionTransport: Boolean = false,
+    /**
+     * Whether to send `Security.setIgnoreCertificateErrors(true)` from [enable].
+     *
+     * Comes from `browser.launch.ignore.certificate.errors` (off by default), matching the
+     * launch flag so the program never ignores certificate errors unless asked. See issue #14.
+     */
+    ignoreHTTPSErrors: Boolean = false,
 ) : AbstractEventEmitter<NetworkEvents>() {
     private val logger = getLogger(this)
     private val tracer get() = logger.takeIf { it.isTraceEnabled }
@@ -42,8 +49,7 @@ class NetworkManager(
     var idleTimeout = Duration.ofSeconds(1)
     val isIdle get() = DateTimes.isExpired(lastActiveTime, idleTimeout)
 
-    // TODO: is it a launch parameter?
-    var ignoreHTTPSErrors = true
+    val ignoreHTTPSErrors: Boolean = ignoreHTTPSErrors
     val extraHTTPHeaders = mutableMapOf<String, Any>()
 
     var credentials: Credentials? = null
