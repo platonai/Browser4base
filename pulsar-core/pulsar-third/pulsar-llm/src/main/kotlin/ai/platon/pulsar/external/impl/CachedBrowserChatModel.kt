@@ -26,7 +26,9 @@ open class CachedBrowserChatModel(
 ) : BrowserChatModel {
     private val logger = getLogger(CachedBrowserChatModel::class)
 
-    private val llmResponseCacheTTL = conf.getLong("llm.response.cache.ttl", 600L) // Default to 10 minutes if not set
+    // A non-positive TTL disables the response cache, which is the default
+    private val llmResponseCacheTTL = conf.getLong("llm.response.cache.ttl", 0L)
+    private val responseCacheEnabled = llmResponseCacheTTL > 0
     private val maxCacheEntries = 1000
     private val responseCache = ConcurrentHashMap<String, CacheEntry>()
 
@@ -121,6 +123,10 @@ open class CachedBrowserChatModel(
     )
 
     private fun getCachedResponse(cacheKey: String): ModelResponse? {
+        if (!responseCacheEnabled) {
+            return null
+        }
+
         val now = System.currentTimeMillis()
         val entry = responseCache[cacheKey] ?: return null
         if (entry.expiresAtMillis <= now) {
@@ -131,7 +137,11 @@ open class CachedBrowserChatModel(
     }
 
     private fun putCachedResponse(cacheKey: String, response: ModelResponse) {
-        val ttlMillis = llmResponseCacheTTL.coerceAtLeast(1L) * 1000L
+        if (!responseCacheEnabled) {
+            return
+        }
+
+        val ttlMillis = llmResponseCacheTTL * 1000L
         responseCache[cacheKey] = CacheEntry(response, System.currentTimeMillis() + ttlMillis)
 
         if (responseCache.size <= maxCacheEntries) {

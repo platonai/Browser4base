@@ -187,10 +187,10 @@ This automatically enables:
 
 ## Response Caching
 
-LLM responses are cached in-memory to reduce costs and latency for repeated queries.
+Response caching is disabled by default. The cache key is derived from the prompt text only, so it cannot distinguish two requests that share a prompt but differ in conversation history.
 
 ```properties
-# Cache TTL in seconds (default: 600 = 10 minutes)
+# Cache TTL in seconds; 0 (default) disables the cache, a positive value enables it
 llm.response.cache.ttl=600
 
 # Maximum cache entries (default: 1000)

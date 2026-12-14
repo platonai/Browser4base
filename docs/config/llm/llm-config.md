@@ -650,10 +650,10 @@ Default is 64,000 tokens — a safe floor across all providers.
 
 ## Response Cache
 
-LLM responses are cached to reduce costs and latency:
+Response caching is disabled by default. The cache key is derived from the prompt text only, so it cannot distinguish two requests that share a prompt but differ in conversation history.
 
 ```properties
-# Cache TTL in seconds (default: 600 = 10 minutes)
+# Cache TTL in seconds; 0 (default) disables the cache, a positive value enables it
 llm.response.cache.ttl=600
 ```
 
