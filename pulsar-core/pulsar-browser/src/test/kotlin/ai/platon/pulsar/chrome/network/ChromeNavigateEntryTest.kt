@@ -1,6 +1,7 @@
 package ai.platon.pulsar.chrome.network
 
 import ai.platon.cdt.kt.protocol.events.network.RequestWillBeSent
+import ai.platon.cdt.kt.protocol.events.network.ResponseReceived
 import ai.platon.cdt.kt.protocol.events.page.FrameNavigated
 import ai.platon.cdt.kt.protocol.types.network.Initiator
 import ai.platon.cdt.kt.protocol.types.network.InitiatorType
@@ -8,10 +9,12 @@ import ai.platon.cdt.kt.protocol.types.network.Request
 import ai.platon.cdt.kt.protocol.types.network.RequestReferrerPolicy
 import ai.platon.cdt.kt.protocol.types.network.ResourcePriority
 import ai.platon.cdt.kt.protocol.types.network.ResourceType
+import ai.platon.cdt.kt.protocol.types.network.Response
 import ai.platon.cdt.kt.protocol.types.page.CrossOriginIsolatedContextType
 import ai.platon.cdt.kt.protocol.types.page.Frame
 import ai.platon.cdt.kt.protocol.types.page.NavigationType
 import ai.platon.cdt.kt.protocol.types.page.SecureContextType
+import ai.platon.cdt.kt.protocol.types.security.SecurityState
 import ai.platon.pulsar.api.model.NavigateEntry
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -66,6 +69,31 @@ class ChromeNavigateEntryTest {
         secureContextType = SecureContextType.SECURE,
         crossOriginIsolatedContextType = CrossOriginIsolatedContextType.NOT_ISOLATED,
         gatedAPIFeatures = emptyList(),
+    )
+
+    private fun responseEvent(
+        requestId: String,
+        url: String = "https://example.com/",
+        status: Int = 200,
+        type: ResourceType = ResourceType.DOCUMENT,
+        frameId: String? = null,
+    ) = ResponseReceived(
+        requestId = requestId,
+        loaderId = "loader-1",
+        timestamp = 2.0,
+        type = type,
+        response = Response(
+            url = url,
+            status = status,
+            statusText = "OK",
+            headers = mapOf("content-type" to "text/html"),
+            mimeType = "text/html",
+            connectionReused = false,
+            connectionId = 1.0,
+            encodedDataLength = 128.0,
+            securityState = SecurityState.SECURE,
+        ),
+        frameId = frameId,
     )
 
     private fun entry(url: String = "https://example.com/") = NavigateEntry(url)
@@ -182,5 +210,75 @@ class ChromeNavigateEntryTest {
         navigateEntry.updateMainDocumentUrl("")
 
         assertEquals("https://example.com/landed", navigateEntry.mainDocumentUrl)
+    }
+
+    @Test
+    @DisplayName("main response is recorded even when the frame event precedes the response (issue #23)")
+    fun testMainResponseRecordedWhenFrameComesFirst() {
+        val navigateEntry = entry()
+        val chromeEntry = ChromeNavigateEntry(navigateEntry)
+
+        chromeEntry.updateStateAfterFrameNavigated(FrameNavigated(frame("F1"), NavigationType.NAVIGATION))
+        chromeEntry.updateStateBeforeRequestSent(request("R1", "https://example.com/", frameId = "F1"))
+        chromeEntry.updateStateAfterResponseReceived(responseEvent("R1", status = 200, frameId = "F1"))
+
+        assertEquals(200, navigateEntry.mainResponseStatus)
+        assertEquals("OK", navigateEntry.mainResponseStatusText)
+    }
+
+    @Test
+    @DisplayName("a subframe document response is not mistaken for the main response")
+    fun testSubframeDocumentResponseIsIgnored() {
+        val navigateEntry = entry()
+        val chromeEntry = ChromeNavigateEntry(navigateEntry)
+
+        chromeEntry.updateStateAfterFrameNavigated(FrameNavigated(frame("F1"), NavigationType.NAVIGATION))
+        chromeEntry.updateStateBeforeRequestSent(request("R1", "https://example.com/", frameId = "F1"))
+        chromeEntry.updateStateAfterResponseReceived(responseEvent("R-sub", status = 404, frameId = "F2"))
+
+        assertEquals(-1, navigateEntry.mainResponseStatus, "an iframe document response must not become the main response")
+    }
+
+    @Test
+    @DisplayName("a non-document response is not mistaken for the main response")
+    fun testNonDocumentResponseIsIgnored() {
+        val navigateEntry = entry()
+        val chromeEntry = ChromeNavigateEntry(navigateEntry)
+
+        chromeEntry.updateStateBeforeRequestSent(request("R1", "https://example.com/", frameId = "F1"))
+        chromeEntry.updateStateAfterResponseReceived(
+            responseEvent("R1", url = "https://example.com/a.png", status = 404, type = ResourceType.IMAGE, frameId = "F1")
+        )
+
+        assertEquals(-1, navigateEntry.mainResponseStatus)
+    }
+
+    @Test
+    @DisplayName("the final redirect hop response updates the main response")
+    fun testRedirectHopResponseUpdatesMainResponse() {
+        val navigateEntry = entry()
+        val chromeEntry = ChromeNavigateEntry(navigateEntry)
+
+        chromeEntry.updateStateBeforeRequestSent(request("R1", "https://example.com/start", frameId = "F1"))
+        chromeEntry.updateStateBeforeRequestSent(request("R2", "https://example.com/final", frameId = "F1"))
+        chromeEntry.updateStateAfterResponseReceived(
+            responseEvent("R2", url = "https://example.com/final", status = 200, frameId = "F1")
+        )
+
+        assertEquals(200, navigateEntry.mainResponseStatus)
+        assertEquals("https://example.com/final", navigateEntry.mainDocumentUrl)
+    }
+
+    @Test
+    @DisplayName("a response with an unrelated request id in the known main frame is accepted as fallback")
+    fun testResponseWithUnknownRequestIdInMainFrame() {
+        val navigateEntry = entry()
+        val chromeEntry = ChromeNavigateEntry(navigateEntry)
+
+        chromeEntry.updateStateAfterFrameNavigated(FrameNavigated(frame("F1"), NavigationType.NAVIGATION))
+        chromeEntry.updateStateBeforeRequestSent(request("R1", "https://example.com/", frameId = "F1"))
+        chromeEntry.updateStateAfterResponseReceived(responseEvent("R-hop", status = 200, frameId = "F1"))
+
+        assertEquals(200, navigateEntry.mainResponseStatus)
     }
 }

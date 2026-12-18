@@ -17,7 +17,7 @@ import kotlinx.coroutines.*
 import org.apache.commons.lang3.StringUtils
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentSkipListSet
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.function.Consumer
 
@@ -82,7 +82,12 @@ class EventDispatcher : Consumer<String>, AutoCloseable {
 
     private val closed = AtomicBoolean()
     private val invocationFutures: MutableMap<Long, InvocationFuture> = ConcurrentHashMap()
-    private val eventListeners: ConcurrentHashMap<String, ConcurrentSkipListSet<DevToolsEventListener>> =
+    /**
+     * Multiple listeners can subscribe to the same CDP event. A set keyed only by event name used
+     * to silently drop every listener registered after the first one, starving e.g.
+     * `NetworkManager` whenever another component registered a `Network.*` listener first.
+     */
+    private val eventListeners: ConcurrentHashMap<String, CopyOnWriteArrayList<DevToolsEventListener>> =
         ConcurrentHashMap()
 
     private val eventDispatcherScope =
@@ -214,7 +219,7 @@ class EventDispatcher : Consumer<String>, AutoCloseable {
     }
 
     fun registerListener(key: String, listener: DevToolsEventListener) {
-        eventListeners.computeIfAbsent(key) { ConcurrentSkipListSet<DevToolsEventListener>() }.add(listener)
+        eventListeners.computeIfAbsent(key) { CopyOnWriteArrayList<DevToolsEventListener>() }.add(listener)
     }
 
     fun unregisterListener(key: String, listener: DevToolsEventListener) {
@@ -286,9 +291,8 @@ class EventDispatcher : Consumer<String>, AutoCloseable {
     private fun handleEventAsync(name: String, params: JsonNode) {
         val listeners = eventListeners[name] ?: return
 
-        // make a copy
-        val unmodifiedListeners = mutableSetOf<DevToolsEventListener>()
-        synchronized(listeners) { listeners.toCollection(unmodifiedListeners) }
+        // The list is copy-on-write, so this is a stable snapshot of the listeners at dispatch time.
+        val unmodifiedListeners = listeners.toList()
         if (unmodifiedListeners.isEmpty()) {
             return
         }

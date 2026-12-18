@@ -219,6 +219,7 @@ abstract class AbstractWebDriver(
     open val name get() = javaClass.simpleName + "-" + id
 
     /** Navigate entry for the current page (URL + metadata). */
+    @Volatile
     override var navigateEntry: NavigateEntry = NavigateEntry("")
 
     /** History of navigation entries. */

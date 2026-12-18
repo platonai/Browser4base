@@ -99,7 +99,11 @@ data class NavigateEntry constructor(
      * happen to arrive, so a redirect committed before `Page.frameNavigated` no longer leaves
      * this blank. An empty string means the main request has not been received yet.
      */
+    @Volatile
     var mainRequestId = ""
+
+    /** Request ids belonging to the main document request chain (initial request + redirect hops). */
+    private val mainDocumentRequestIds = mutableSetOf<String>()
 
     /**
      * The URL of the main document request, following the redirect chain.
@@ -109,6 +113,7 @@ data class NavigateEntry constructor(
      * requested. Callers can use it to accept a legitimate redirect instead of rejecting the
      * capture as an origin mismatch.
      */
+    @Volatile
     var mainDocumentUrl = ""
 
     /**
@@ -123,6 +128,7 @@ data class NavigateEntry constructor(
     /**
      * The HTTP request headers of the main document request, as reported by the CDP network layer.
      */
+    @Volatile
     var mainRequestHeaders: Map<String, Any> = mapOf()
 
     /**
@@ -131,6 +137,7 @@ data class NavigateEntry constructor(
      * Each element is a flat map representing one cookie (e.g. `"name"`, `"value"`, `"domain"`).
      * Populated from `RequestWillBeSentExtraInfo.associatedCookies` when available.
      */
+    @Volatile
     var mainRequestCookies: List<Map<String, String>> = emptyList()
 
     /**
@@ -138,16 +145,19 @@ data class NavigateEntry constructor(
      *
      * A value of `-1` means no response has been received yet.
      */
+    @Volatile
     var mainResponseStatus: Int = -1
 
     /**
      * The HTTP response reason phrase of the main document request (e.g. `"OK"`, `"Not Found"`).
      */
+    @Volatile
     var mainResponseStatusText: String = ""
 
     /**
      * The HTTP response headers of the main document request, as reported by the CDP network layer.
      */
+    @Volatile
     var mainResponseHeaders: Map<String, Any> = mapOf()
 
     /**
@@ -157,7 +167,17 @@ data class NavigateEntry constructor(
      *
      * Remains `null` until the main frame arrives.
      */
+    @Volatile
     var mainFrameId: String? = null
+
+    /**
+     * The CDP error text returned by `Page.navigate` for this navigation, if any.
+     *
+     * Empty when `Page.navigate` reported no error. A non-empty value means the browser refused
+     * or failed the navigation (invalid URL, `net::ERR_*`, blocked navigation, ...).
+     */
+    @Volatile
+    var navigationError: String = ""
 
     /**
      * Indicates whether the main frame has been received from the browser.
@@ -224,20 +244,25 @@ data class NavigateEntry constructor(
      * @param url the URL of that request; when blank, [mainDocumentUrl] is left untouched
      */
     fun updateMainRequest(requestId: String, headers: Map<String, Any>, url: String = "") {
-        mainRequestId = requestId
-        mainRequestHeaders = headers
-        if (url.isNotBlank()) {
-            mainDocumentUrl = url
-        }
+        lock.withLock {
+            mainRequestId = requestId
+            mainRequestHeaders = headers
+            if (url.isNotBlank()) {
+                mainDocumentUrl = url
+            }
+            if (requestId.isNotBlank()) {
+                mainDocumentRequestIds.add(requestId)
+            }
 
-        // Both forms are set because some sites (e.g. Amazon) use "referer" (HTTP spec
-        // misspelling) while others may use the correct "referrer" form.
-        val referrer = pageReferrer
-        if (referrer != null) {
-            val mutableHeaders = headers.toMutableMap()
-            mutableHeaders["referer"] = referrer
-            mutableHeaders["referrer"] = referrer
-            mainRequestHeaders = mutableHeaders
+            // Both forms are set because some sites (e.g. Amazon) use "referer" (HTTP spec
+            // misspelling) while others may use the correct "referrer" form.
+            val referrer = pageReferrer
+            if (referrer != null) {
+                val mutableHeaders = headers.toMutableMap()
+                mutableHeaders["referer"] = referrer
+                mutableHeaders["referrer"] = referrer
+                mainRequestHeaders = mutableHeaders
+            }
         }
     }
 
@@ -250,9 +275,39 @@ data class NavigateEntry constructor(
      * @param url the URL of the redirect hop; blank values are ignored
      */
     fun updateMainDocumentUrl(url: String) {
-        if (url.isNotBlank()) {
-            mainDocumentUrl = url
+        lock.withLock {
+            if (url.isNotBlank()) {
+                mainDocumentUrl = url
+            }
         }
+    }
+
+    /**
+     * Records a redirect hop of the main document request.
+     *
+     * The hop's request id is remembered so the final `Network.responseReceived` can still be
+     * matched to the navigation even when CDP assigns the redirect hop a new request id.
+     *
+     * @param requestId the request id of the hop
+     * @param url the URL of the hop; blank values are ignored
+     */
+    fun updateMainDocumentHop(requestId: String, url: String) {
+        lock.withLock {
+            if (requestId.isNotBlank()) {
+                mainDocumentRequestIds.add(requestId)
+            }
+            if (url.isNotBlank()) {
+                mainDocumentUrl = url
+            }
+        }
+    }
+
+    /**
+     * Whether [requestId] belongs to the main document request chain of this navigation.
+     */
+    fun isMainDocumentRequestId(requestId: String): Boolean {
+        if (requestId.isBlank()) return false
+        return lock.withLock { requestId == mainRequestId || mainDocumentRequestIds.contains(requestId) }
     }
 
     /**
@@ -268,9 +323,11 @@ data class NavigateEntry constructor(
      * CDP [ResponseReceived][ai.platon.cdt.kt.protocol.events.network.ResponseReceived] event.
      */
     fun updateMainResponse(status: Int, statusText: String, headers: Map<String, Any>) {
-        mainResponseStatus = status
-        mainResponseStatusText = statusText
-        mainResponseHeaders = headers
+        lock.withLock {
+            mainResponseStatus = status
+            mainResponseStatusText = statusText
+            mainResponseHeaders = headers
+        }
     }
 
     /**

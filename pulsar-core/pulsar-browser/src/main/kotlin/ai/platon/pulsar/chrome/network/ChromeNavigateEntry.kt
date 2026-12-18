@@ -73,8 +73,9 @@ class ChromeNavigateEntry(
 
             if (navigateEntry.mainRequestReceived) {
                 // A redirect hop (or a re-request) of the very same navigation: keep the id of
-                // the request that started it, but follow the chain to the URL that commits.
-                navigateEntry.updateMainDocumentUrl(event.request.url)
+                // the request that started it, follow the chain to the URL that commits, and
+                // remember the hop id so its response can still be matched.
+                navigateEntry.updateMainDocumentHop(event.requestId, event.request.url)
             } else {
                 navigateEntry.updateMainRequest(event.requestId, headers, event.request.url)
             }
@@ -163,8 +164,36 @@ class ChromeNavigateEntry(
         return true
     }
 
+    /**
+     * Whether [event] is the main document response of this navigation.
+     *
+     * Matches the response by frame id (subframe document responses are ignored) and by the main
+     * document request chain (initial request id and redirect hops), regardless of whether
+     * `Page.frameNavigated` arrived before or after the network event. When neither the frame id
+     * nor a main request id is known yet, the first `DOCUMENT` response is accepted as a fallback.
+     */
     private fun isMajorResponseReceived(event: ResponseReceived): Boolean {
-        return !navigateEntry.mainFrameReceived && event.type == ResourceType.DOCUMENT
+        if (event.type != ResourceType.DOCUMENT) return false
+
+        val mainFrameId = navigateEntry.mainFrameId
+        val eventFrameId = event.frameId
+        if (mainFrameId != null && eventFrameId != null && eventFrameId != mainFrameId) {
+            // A subframe document response.
+            return false
+        }
+
+        val mainRequestId = navigateEntry.mainRequestId
+        if (mainRequestId.isNotBlank()) {
+            if (navigateEntry.isMainDocumentRequestId(event.requestId)) {
+                return true
+            }
+            // A redirect hop may have received a new request id before its request event was seen;
+            // accept it only when it clearly belongs to the main frame.
+            return eventFrameId != null && eventFrameId == mainFrameId
+        }
+
+        // Neither request id nor frame id is known yet: take the document response.
+        return true
     }
 
     private fun isMinorResource(type: ResourceType): Boolean {

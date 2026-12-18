@@ -291,6 +291,16 @@ open class PulsarWebDriver constructor(
     var navigateUrl: String? = chromeTab.url
     private var credentials: Credentials? = null
 
+    /**
+     * Whether the per-driver navigation event listeners have been registered.
+     *
+     * They used to be registered on every navigation, leaking handlers and letting only the first
+     * navigation's `Page.*` handlers fire under the single-slot dispatcher. Register them once
+     * per driver and resolve the current [navigateEntry] at event time.
+     */
+    @Volatile
+    private var navigationListenersRegistered = false
+
     /** Cached pre-compiled regex patterns for [probabilisticBlockedURLs] to avoid recompilation on every network request. */
     @Volatile
     private var cachedProbabilisticBlockedRegexes: List<Regex>? = null
@@ -429,6 +439,7 @@ open class PulsarWebDriver constructor(
         // Same reasoning as [navigate]: a reload replaces the document, so a scope
         // selected for the previous one must not survive into it.
         frameManager.reset()
+        resetNavigateEntry(navigateEntry.userTypedUrl.ifBlank { navigateUrl ?: "" })
         rpc.invokeOnPage("reload") {
             browserProtocol.reloadPage()
         }
@@ -451,6 +462,7 @@ open class PulsarWebDriver constructor(
         }
         val entryId = entries[targetIndex].id
 
+        resetNavigateEntry(entries[targetIndex].url)
         rpc.invokeOnPage("goBack") {
             browserProtocol.navigateToHistoryEntry(entryId)
         }
@@ -475,9 +487,21 @@ open class PulsarWebDriver constructor(
         }
         val entryId = entries[targetIndex].id
 
+        resetNavigateEntry(entries[targetIndex].url)
         rpc.invokeOnPage("goForward") {
             browserProtocol.navigateToHistoryEntry(entryId)
         }
+    }
+
+    /**
+     * Starts a fresh [NavigateEntry] for a navigation that does not go through [navigate].
+     *
+     * `reload` / `goBack` / `goForward` replace the document too; without a new entry
+     * `mainResponseStatus` / `mainResponseHeaders` would keep the previous navigation's values.
+     */
+    private fun resetNavigateEntry(url: String) {
+        navigateEntry = NavigateEntry(url)
+        navigateUrl = url
     }
 
     @Throws(WebDriverException::class)
@@ -2461,22 +2485,7 @@ open class PulsarWebDriver constructor(
         }
 
         networkManager.enable()
-
-        networkManager.on1(NetworkEvents.RequestWillBeSent) { event: RequestWillBeSent ->
-            rpc.invoke0("onRequestWillBeSent") { onRequestWillBeSent(entry, event) }
-        }
-        networkManager.on1(NetworkEvents.ResponseReceived) { event: ResponseReceived ->
-            rpc.invoke0("onResponseReceived") { onResponseReceived(entry, event) }
-        }
-        browserProtocol.onFrameNavigated {
-            rpc.invoke("onFrameNavigated") { onFrameNavigated(entry, it) }
-        }
-        browserProtocol.onDocumentOpened {
-            rpc.invoke("onDocumentOpened") { entry.mainRequestCookies = getCookies0() }
-        }
-        browserProtocol.onWindowOpen {
-            rpc.invoke("onWindowOpen") { onWindowOpen(it) }
-        }
+        ensureNavigationListeners()
 
         val proxyEntry = browser.id.fingerprint.proxyEntry
         if (proxyEntry?.username != null) {
@@ -2494,14 +2503,61 @@ open class PulsarWebDriver constructor(
             // DISCUSS: support URI format in the system, for example: file:///C:/Users/pereg/AppData/Local/Temp/pulsar/test.txt
             openLocalFile(url)
         } else {
-            page.navigate(url, referrer = navigateEntry.pageReferrer)
+            val result = page.navigate(url, referrer = entry.pageReferrer)
+            val errorText = result?.errorText
+            if (!errorText.isNullOrBlank()) {
+                entry.navigationError = errorText
+                logger.warn("Navigation failed | {} | {}", url, errorText)
+                throw ChromeDriverException("Failed to navigate to $url: $errorText")
+            }
+        }
+    }
+
+    /**
+     * Registers the navigation event listeners once per driver.
+     *
+     * The handlers resolve [navigateEntry] at event time so they always update the navigation
+     * that is currently in progress, without accumulating duplicate handlers across navigations.
+     */
+    private fun ensureNavigationListeners() {
+        if (navigationListenersRegistered) return
+        synchronized(this) {
+            if (navigationListenersRegistered) return
+
+            networkManager.on1(NetworkEvents.RequestWillBeSent) { event: RequestWillBeSent ->
+                val entry = navigateEntry
+                rpc.invoke0("onRequestWillBeSent") { onRequestWillBeSent(entry, event) }
+            }
+            networkManager.on1(NetworkEvents.ResponseReceived) { event: ResponseReceived ->
+                val entry = navigateEntry
+                rpc.invoke0("onResponseReceived") { onResponseReceived(entry, event) }
+            }
+            browserProtocol.onFrameNavigated {
+                val entry = navigateEntry
+                rpc.invoke("onFrameNavigated") { onFrameNavigated(entry, it) }
+            }
+            browserProtocol.onDocumentOpened {
+                val entry = navigateEntry
+                rpc.invoke("onDocumentOpened") { entry.mainRequestCookies = getCookies0() }
+            }
+            browserProtocol.onWindowOpen {
+                rpc.invoke("onWindowOpen") { onWindowOpen(it) }
+            }
+
+            navigationListenersRegistered = true
         }
     }
 
     private suspend fun openLocalFile(url: String) {
         val path = URLUtils.localURLToPath(url)
         val uri = path.toUri()
-        page.navigate(uri.toString())
+        val result = page.navigate(uri.toString())
+        val errorText = result?.errorText
+        if (!errorText.isNullOrBlank()) {
+            navigateEntry.navigationError = errorText
+            logger.warn("Local file navigation failed | {} | {}", url, errorText)
+            throw ChromeDriverException("Failed to navigate to $url: $errorText")
+        }
     }
 
     private fun onWindowOpen(event: WindowOpen) {
@@ -2532,7 +2588,7 @@ open class PulsarWebDriver constructor(
         // Try to get the RequestWillBeSentExtraInfo which contains cookies
         val extraInfo = networkManager.getRequestWillBeSentExtraInfo(event.requestId)
 
-        val chromeNavigateEntry = ChromeNavigateEntry(navigateEntry)
+        val chromeNavigateEntry = ChromeNavigateEntry(entry)
         chromeNavigateEntry.updateStateBeforeRequestSent(event, extraInfo)
 
         // simulate blocking logic
