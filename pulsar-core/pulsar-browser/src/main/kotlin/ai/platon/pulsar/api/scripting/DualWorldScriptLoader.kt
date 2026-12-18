@@ -3,7 +3,6 @@ package ai.platon.pulsar.api.scripting
 import ai.platon.pulsar.api.model.BrowserSettings
 import ai.platon.pulsar.api.scripting.ScriptConfuser
 import ai.platon.pulsar.common.AppPaths
-import ai.platon.pulsar.common.ResourceLoader
 import ai.platon.pulsar.common.config.AppConstants
 import ai.platon.pulsar.common.getLogger
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
@@ -70,6 +69,12 @@ open class DualWorldScriptLoader(
     private val isolatedWorldCache: MutableMap<String, String> = LinkedHashMap()
 
     /**
+     * Overrides of the injected runtime JS resources, shared by the page-world and isolated-world
+     * bundles (issue #24).
+     */
+    val resourceOverrides = ScriptResourceOverrides()
+
+    /**
      * The javascript code to inject into the Page World (anti-detection patches only).
      */
     private var pageWorldJs = ""
@@ -81,6 +86,46 @@ open class DualWorldScriptLoader(
 
     init {
         initDefaultJsParameters()
+    }
+
+    /**
+     * Replace the injected resource [resourceName] with [content] as a whole file.
+     *
+     * @return `true` when the resource belongs to a generated bundle, `false` for an unknown name.
+     */
+    @Synchronized
+    fun registerResourceOverride(resourceName: String, content: String): Boolean =
+        resourceOverrides.register(resourceName, content).also { invalidate() }
+
+    /**
+     * Replace the injected resource [resourceName] with content supplied dynamically. The supplier
+     * is re-evaluated on every [reload].
+     *
+     * @return `true` when the resource belongs to a generated bundle, `false` for an unknown name.
+     */
+    @Synchronized
+    fun registerResourceOverride(resourceName: String, contentSupplier: () -> String): Boolean =
+        resourceOverrides.register(resourceName, contentSupplier).also { invalidate() }
+
+    /** Remove the override for [resourceName]. */
+    @Synchronized
+    fun unregisterResourceOverride(resourceName: String) {
+        resourceOverrides.unregister(resourceName)
+        invalidate()
+    }
+
+    /** Remove every registered resource override. */
+    @Synchronized
+    fun clearResourceOverrides() {
+        resourceOverrides.clear()
+        invalidate()
+    }
+
+    private fun invalidate() {
+        pageWorldJs = ""
+        isolatedWorldJs = ""
+        pageWorldCache.clear()
+        isolatedWorldCache.clear()
     }
 
     /**
@@ -135,6 +180,7 @@ open class DualWorldScriptLoader(
      */
     private fun loadPageWorldScripts() {
         pageWorldCache.clear()
+        val sources = LinkedHashMap<String, String>()
 
         val sb = StringBuilder()
 
@@ -143,14 +189,14 @@ open class DualWorldScriptLoader(
         sb.appendLine("// These scripts run in the page context for anti-detection")
         sb.appendLine()
 
-        loadDefaultResource(PAGE_WORLD_RESOURCES, pageWorldCache)
-        loadExternalResource("page-world", pageWorldCache)
+        loadDefaultResource(PAGE_WORLD_RESOURCES, pageWorldCache, sources)
+        loadExternalResource("page-world", pageWorldCache, sources)
 
         pageWorldCache.values.joinTo(sb, ";\n")
 
         pageWorldJs = sb.toString()
 
-        reportScript("page-world.gen.js", pageWorldJs)
+        reportScript("page-world.gen.js", pageWorldJs, sources)
     }
 
     /**
@@ -158,6 +204,7 @@ open class DualWorldScriptLoader(
      */
     private fun loadIsolatedWorldScripts() {
         isolatedWorldCache.clear()
+        val sources = LinkedHashMap<String, String>()
 
         val sb = StringBuilder()
 
@@ -169,14 +216,14 @@ open class DualWorldScriptLoader(
         sb.appendLine("// This code runs in an isolated world and is invisible to page JS")
         sb.appendLine()
 
-        loadDefaultResource(ISOLATED_WORLD_RESOURCES, isolatedWorldCache)
-        loadExternalResource("isolated-world", isolatedWorldCache)
+        loadDefaultResource(ISOLATED_WORLD_RESOURCES, isolatedWorldCache, sources)
+        loadExternalResource("isolated-world", isolatedWorldCache, sources)
 
         isolatedWorldCache.values.joinTo(sb, ";\n")
 
         isolatedWorldJs = sb.toString()
 
-        reportScript("isolated-world.gen.js", isolatedWorldJs)
+        reportScript("isolated-world.gen.js", isolatedWorldJs, sources)
     }
 
     private fun generatePredefinedJsConfig(): String {
@@ -191,24 +238,40 @@ open class DualWorldScriptLoader(
         """.trimIndent()
     }
 
-    private fun loadDefaultResource(resources: List<String>, cache: MutableMap<String, String>) {
-        resources.filter { !it.startsWith("#") }.distinct().associateWithTo(cache) {
-            ResourceLoader.readAllLines(it).joinToString("\n") { line -> confuser.confuse(line) }
+    private fun loadDefaultResource(
+        resources: List<String>,
+        cache: MutableMap<String, String>,
+        sources: MutableMap<String, String>,
+    ) {
+        resources.filter { !it.startsWith("#") }.distinct().associateWithTo(cache) { name ->
+            val resolved = resourceOverrides.resolve(name, confuser::confuse)
+            sources[name] = resolved.source
+            resolved.content
         }
     }
 
-    private fun loadExternalResource(subdirectory: String, cache: MutableMap<String, String>) {
+    private fun loadExternalResource(
+        subdirectory: String,
+        cache: MutableMap<String, String>,
+        sources: MutableMap<String, String>,
+    ) {
         val dir = AppPaths.BROWSER_DATA_DIR.resolve("browser/js/preload/$subdirectory")
         if (Files.isDirectory(dir)) {
             dir.listDirectoryEntries().filter { it.isReadable() }.filter { it.toString().endsWith(".js") }
-                .associateTo(cache) { it.toString() to Files.readString(it) }
+                .associateTo(cache) {
+                    sources[it.toString()] = "preload:$it"
+                    it.toString() to Files.readString(it)
+                }
         }
     }
 
-    private fun reportScript(filename: String, script: String) {
+    private fun reportScript(filename: String, script: String, sources: Map<String, String>) {
         val dir = AppPaths.REPORT_DIR.resolve("browser/js")
         Files.createDirectories(dir)
         val report = Files.writeString(dir.resolve(filename), script)
+        val sourceFilename = filename.removeSuffix(".gen.js") + ".sources.txt"
+        val sourceContent = sources.entries.joinToString("\n") { (resource, source) -> "$resource\t$source" } + "\n"
+        Files.writeString(dir.resolve(sourceFilename), sourceContent)
         logger.info("Generated js: file://$report")
     }
 

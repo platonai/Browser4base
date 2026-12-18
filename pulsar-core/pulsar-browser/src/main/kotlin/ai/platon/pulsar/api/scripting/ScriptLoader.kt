@@ -3,7 +3,6 @@ package ai.platon.pulsar.api.scripting
 import ai.platon.pulsar.api.model.BrowserSettings
 import ai.platon.pulsar.api.scripting.ScriptConfuser
 import ai.platon.pulsar.common.AppPaths
-import ai.platon.pulsar.common.ResourceLoader
 import ai.platon.pulsar.common.config.AppConstants
 import ai.platon.pulsar.common.getLogger
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
@@ -45,12 +44,55 @@ open class ScriptLoader(
     private val jsCache: MutableMap<String, String> = LinkedHashMap()
 
     /**
+     * Overrides of the injected runtime JS resources, addressed by resource name (issue #24).
+     */
+    val resourceOverrides = ScriptResourceOverrides()
+
+    /**
      * The JavaScript code to inject into the browser.
      * */
     private var preloadJs = ""
 
     init {
         initDefaultJsParameters()
+    }
+
+    /**
+     * Replace the injected resource [resourceName] with [content] as a whole file.
+     *
+     * @return `true` when the resource belongs to the generated bundle, `false` for an unknown name.
+     */
+    @Synchronized
+    fun registerResourceOverride(resourceName: String, content: String): Boolean =
+        resourceOverrides.register(resourceName, content).also { invalidate() }
+
+    /**
+     * Replace the injected resource [resourceName] with content supplied dynamically. The supplier
+     * is re-evaluated on every [reload].
+     *
+     * @return `true` when the resource belongs to the generated bundle, `false` for an unknown name.
+     */
+    @Synchronized
+    fun registerResourceOverride(resourceName: String, contentSupplier: () -> String): Boolean =
+        resourceOverrides.register(resourceName, contentSupplier).also { invalidate() }
+
+    /** Remove the override for [resourceName]. */
+    @Synchronized
+    fun unregisterResourceOverride(resourceName: String) {
+        resourceOverrides.unregister(resourceName)
+        invalidate()
+    }
+
+    /** Remove every registered resource override. */
+    @Synchronized
+    fun clearResourceOverrides() {
+        resourceOverrides.clear()
+        invalidate()
+    }
+
+    private fun invalidate() {
+        preloadJs = ""
+        jsCache.clear()
     }
 
     /**
@@ -76,19 +118,20 @@ open class ScriptLoader(
 
     private fun load(): String {
         jsCache.clear()
+        val sources = LinkedHashMap<String, String>()
 
         val sb = StringBuilder()
 
         val jsVariables = generatePredefinedJsConfig()
         sb.appendLine(jsVariables).appendLine("\n\n\n")
 
-        loadExternalResource()
-        loadDefaultResource()
+        loadExternalResource(sources)
+        loadDefaultResource(sources)
         jsCache.values.joinTo(sb, ";\n")
 
         preloadJs = sb.toString()
 
-        reportPreloadJs(preloadJs)
+        reportPreloadJs(preloadJs, sources)
 
         return preloadJs
     }
@@ -105,27 +148,38 @@ open class ScriptLoader(
         """.trimIndent()
     }
 
-    private fun loadDefaultResource() {
-        RESOURCES.filter { !it.startsWith("#") }.distinct().associateWithTo(jsCache) {
-            ResourceLoader.readAllLines(it).joinToString("\n") { confuser.confuse(it) }
+    private fun loadDefaultResource(sources: MutableMap<String, String>) {
+        RESOURCES.filter { !it.startsWith("#") }.distinct().associateWithTo(jsCache) { name ->
+            val resolved = resourceOverrides.resolve(name, confuser::confuse)
+            sources[name] = resolved.source
+            resolved.content
         }
     }
 
-    private fun loadExternalResource() {
+    private fun loadExternalResource(sources: MutableMap<String, String>) {
         val dir = AppPaths.BROWSER_DATA_DIR.resolve("browser/js/preload")
         if (Files.isDirectory(dir)) {
             dir.listDirectoryEntries()
                 .filter { it.isReadable() }
                 .filter { it.toString().endsWith(".js") }
-                .associateTo(jsCache) { it.toString() to Files.readString(it) }
+                .associateTo(jsCache) {
+                    sources[it.toString()] = "preload:$it"
+                    it.toString() to Files.readString(it)
+                }
         }
     }
 
-    private fun reportPreloadJs(script: String) {
+    private fun reportPreloadJs(script: String, sources: Map<String, String>) {
         val dir = AppPaths.REPORT_DIR.resolve("browser/js")
         Files.createDirectories(dir)
         val report = Files.writeString(dir.resolve("preload.gen.js"), script)
+        writeSourceReport(dir, "preload.sources.txt", sources)
         logger.info("Generated js: file://$report")
+    }
+
+    private fun writeSourceReport(dir: java.nio.file.Path, filename: String, sources: Map<String, String>) {
+        val content = sources.entries.joinToString("\n") { (resource, source) -> "$resource\t$source" } + "\n"
+        Files.writeString(dir.resolve(filename), content)
     }
 
     private fun initDefaultJsParameters() {
