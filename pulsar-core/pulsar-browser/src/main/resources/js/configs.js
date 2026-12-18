@@ -21,7 +21,9 @@ const __pulsar_DEFAULT_CONFIGS = {
     // Anti-explosion budget for tvN: max boxes per element (0 = unlimited),
     // max boxes per document (0 = unlimited), and whether collapsible
     // whitespace-only text nodes are skipped before budgeting.
-    "TEXT_NODE_RECT_MAX_PER_ELEMENT": 8,
+    // Unlimited by default so every text element gets its box saved; set a
+    // positive cap to opt into truncation (recorded as tvt="N").
+    "TEXT_NODE_RECT_MAX_PER_ELEMENT": 0,
     "TEXT_NODE_RECT_MAX_TOTAL": 0,
     "TEXT_NODE_RECT_SKIP_WHITESPACE": true
 };

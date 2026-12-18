@@ -125,8 +125,8 @@ class DualWorldScriptLoaderTest {
             "the isolated world must receive the default text node rect mode")
         assertTrue(js.contains("\"ATTR_TEXT_NODE_VI_TRUNCATED\":\"tvt\""),
             "the isolated world must know the truncation attribute")
-        assertTrue(js.contains("\"TEXT_NODE_RECT_MAX_PER_ELEMENT\":8"),
-            "the isolated world must cap the tvN count per element")
+        assertTrue(js.contains("\"TEXT_NODE_RECT_MAX_PER_ELEMENT\":0"),
+            "the isolated world must leave the per-element tvN budget unlimited by default")
         assertTrue(js.contains("\"TEXT_NODE_RECT_MAX_TOTAL\":0"),
             "the isolated world must disable the document-wide cap by default")
         assertTrue(js.contains("\"TEXT_NODE_RECT_SKIP_WHITESPACE\":true"),

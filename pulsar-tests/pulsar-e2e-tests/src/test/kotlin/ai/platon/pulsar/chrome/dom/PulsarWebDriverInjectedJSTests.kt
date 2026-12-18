@@ -657,6 +657,7 @@ class PulsarWebDriverInjectedJSTests : WebDriverTestBase() {
         )
 
         driver.evaluateValue("__pulsar_utils__._computeDone = false")
+        driver.evaluateValue("__pulsar_CONFIGS.TEXT_NODE_RECT_MAX_PER_ELEMENT = 8")
         driver.evaluateValue("__pulsar_utils__.compute()")
 
         val html = driver.pageSource() ?: ""
@@ -669,6 +670,8 @@ class PulsarWebDriverInjectedJSTests : WebDriverTestBase() {
         assertNotNull(whitespaceTag, "the whitespace fixture should be serialized")
         assertEquals(1, tvCountOf(whitespaceTag), "collapsible whitespace must not produce tvN")
         assertFalse(whitespaceTag.contains("tvt="), "whitespace must not count as dropped")
+
+        driver.evaluateValue("__pulsar_CONFIGS.TEXT_NODE_RECT_MAX_PER_ELEMENT = 0")
     }
 
     private fun tvCountOf(tag: String): Int =

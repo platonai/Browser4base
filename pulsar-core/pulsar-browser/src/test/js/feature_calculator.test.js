@@ -198,16 +198,16 @@ describe('TEXT_NODE_RECT modes', () => {
         expect(data.vi).toBe('10 20 100 40');
     });
 
-    test('range mode omits the tvN attribute when no line box exists', () => {
+    test('range mode falls back to the parent box when no line box exists', () => {
         stubTextRange([]);
         window.__pulsar_CONFIGS.TEXT_NODE_RECT = 'range';
 
         const {data} = computeWithParentRect(new DOMRect(10, 20, 100, 40));
 
-        expect(data.textNodeRects).toBeUndefined();
+        expect(data.textNodeRects[0]).toBe('10 20 100 40');
         const html = __pulsar_utils__.serializeAnnotatedHTML(document.documentElement);
         const tag = html.match(/<p[^>]*id="target"[^>]*>/)[0];
-        expect(tag).not.toContain('tv0=');
+        expect(tag).toContain('tv0=');
     });
 
     test('keeps childNodes indices when element siblings sit between text nodes', () => {
@@ -235,7 +235,7 @@ describe('TEXT_NODE_RECT modes', () => {
 describe('tvN budget', () => {
     afterEach(() => {
         window.__pulsar_CONFIGS.TEXT_NODE_RECT = 'parent';
-        window.__pulsar_CONFIGS.TEXT_NODE_RECT_MAX_PER_ELEMENT = 8;
+        window.__pulsar_CONFIGS.TEXT_NODE_RECT_MAX_PER_ELEMENT = 0;
         window.__pulsar_CONFIGS.TEXT_NODE_RECT_MAX_TOTAL = 0;
         window.__pulsar_CONFIGS.TEXT_NODE_RECT_SKIP_WHITESPACE = true;
         jest.restoreAllMocks();
@@ -277,7 +277,19 @@ describe('tvN budget', () => {
         return (tag.match(/\btv\d+=/g) || []).length;
     }
 
+    test('saves every text element box by default without truncation', () => {
+        const {data, tag} = computeTarget('<p id="target">' + fragments(20) + '</p>');
+
+        expect(countTv(tag)).toBe(20);
+        expect(data.textNodeRects[0]).toBeDefined();
+        expect(data.textNodeRects[38]).toBeDefined();
+        expect(data.textNodeRectsDropped).toBeUndefined();
+        expect(tag).not.toContain('tvt=');
+    });
+
     test('caps the tvN count per element and records the dropped count', () => {
+        window.__pulsar_CONFIGS.TEXT_NODE_RECT_MAX_PER_ELEMENT = 8;
+
         const {data, tag} = computeTarget('<p id="target">' + fragments(20) + '</p>');
 
         expect(countTv(tag)).toBe(8);
@@ -317,6 +329,7 @@ describe('tvN budget', () => {
 
     test('stops measuring once the range-mode budget is exhausted', () => {
         window.__pulsar_CONFIGS.TEXT_NODE_RECT = 'range';
+        window.__pulsar_CONFIGS.TEXT_NODE_RECT_MAX_PER_ELEMENT = 8;
         const rangeSpy = jest.spyOn(document, 'createRange').mockReturnValue({
             selectNodeContents: () => {},
             getClientRects: () => [new DOMRect(10, 20, 100, 16)],
@@ -328,6 +341,7 @@ describe('tvN budget', () => {
     });
 
     test('applies the document-wide budget across elements', () => {
+        window.__pulsar_CONFIGS.TEXT_NODE_RECT_MAX_PER_ELEMENT = 8;
         window.__pulsar_CONFIGS.TEXT_NODE_RECT_MAX_TOTAL = 10;
         setupDOM('<p id="target">' + fragments(8) + '</p><p id="second">' + fragments(8) + '</p>');
         const target = document.getElementById('target');

@@ -4,11 +4,11 @@
 
 `tvN` 为每个文本子节点输出一条 `tvN="x y w h"`（约 25–35 字节）。当一个元素下存在大量行内文本片段，或源码缩进产生大量纯空白文本节点时，单个元素即可产生上千条 `tvN`，导致抓取 HTML 体积异常膨胀。
 
-本规格新增两级 tvN 预算与空白过滤，默认配置下单个元素最多输出 8 条 tvN，并对被丢弃的文本盒记录数量。
+本规格新增两级 tvN 预算与空白过滤。预算与截断机制保留为可配置特性，默认不限制（`0`），保证每个文本元素的盒都会被计算并保存；显式配置正数上限时生效，并对被丢弃的文本盒记录数量。
 
 ## 需求
 
-1. 新增 `TEXT_NODE_RECT_MAX_PER_ELEMENT`，默认 `8`，`0` 表示不限制。
+1. 新增 `TEXT_NODE_RECT_MAX_PER_ELEMENT`，默认 `0`（不限制），`>0` 时限制每元素 tvN 数量。
 2. 新增 `TEXT_NODE_RECT_MAX_TOTAL`，默认 `0`（关闭），`>0` 时限制整篇文档的 tvN 总数。
 3. 新增 `TEXT_NODE_RECT_SKIP_WHITESPACE`，默认 `true`：跳过可折叠的纯空白文本节点，且不占用预算。
 4. `pre` / `pre-wrap` / `pre-line` / `break-spaces` 下的空白保留布局意义，不跳过。
@@ -25,7 +25,7 @@
 
 | 键 | 默认 | 语义 |
 | --- | --- | --- |
-| `TEXT_NODE_RECT_MAX_PER_ELEMENT` | `8` | 每元素 tvN 上限，`0` = 不限 |
+| `TEXT_NODE_RECT_MAX_PER_ELEMENT` | `0` | 每元素 tvN 上限，`0` = 不限（默认） |
 | `TEXT_NODE_RECT_MAX_TOTAL` | `0` | 文档 tvN 上限，`0` = 不限 |
 | `TEXT_NODE_RECT_SKIP_WHITESPACE` | `true` | 跳过可折叠空白 |
 | `ATTR_TEXT_NODE_VI_TRUNCATED` | `"tvt"` | 被丢弃数量属性名 |
@@ -47,7 +47,8 @@
 
 | 场景 | 行为 |
 | --- | --- |
-| 20 个文本片段，默认配置 | 输出前 8 个，`tvt="12"` |
+| 20 个文本片段，默认配置 | 输出全部 20 条，无 `tvt` |
+| 20 个文本片段，`MAX_PER_ELEMENT=8` | 输出前 8 个，`tvt="12"` |
 | 缩进空白 + 真实文本 | 空白不输出、不计预算、不计入 `tvt` |
 | `<pre>` 空白 | 正常参与预算并输出 |
 | `MAX_PER_ELEMENT=0` | 恢复不限制 |
@@ -64,7 +65,7 @@
 
 ## 验收标准
 
-- 默认配置下，单元素 tvN 数量不超过 8，超出部分在父元素输出 `tvt="N"`，`N` 等于被丢弃数量。
+- 默认配置下每个文本元素都输出 tvN（无截断、无 `tvt`）；显式配置 `MAX_PER_ELEMENT=8` 时单元素 tvN 不超过 8，超出部分在父元素输出 `tvt="N"`，`N` 等于被丢弃数量。
 - 可折叠空白不产生 tvN、不占预算、不计入 `tvt`；`pre` 空白正常输出。
 - `MAX_PER_ELEMENT=0` 时不限制；`MAX_TOTAL` 跨元素按文档顺序生效。
 - `range` 模式下超限节点不会创建 `Range`。

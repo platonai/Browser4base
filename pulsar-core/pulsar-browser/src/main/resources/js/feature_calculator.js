@@ -263,7 +263,7 @@ __pulsar_NodeFeatureCalculator.prototype.grantTextNodeRect = function(node, conf
         return false;
     }
 
-    let maxPerElement = _readTextNodeRectBudget(config.TEXT_NODE_RECT_MAX_PER_ELEMENT, 8);
+    let maxPerElement = _readTextNodeRectBudget(config.TEXT_NODE_RECT_MAX_PER_ELEMENT, 0);
     let maxTotal = _readTextNodeRectBudget(config.TEXT_NODE_RECT_MAX_TOTAL, 0);
 
     let counts = this._textNodeRectCounts;
@@ -305,9 +305,13 @@ __pulsar_NodeFeatureCalculator.prototype.storeTextNodeRect = function(node, node
         return;
     }
 
-    let rect = (config.TEXT_NODE_RECT || "parent") === "range"
-        ? __pulsar_utils__.getTextNodeDocumentRect(node)
-        : nodeExt.rect;
+    let rect = nodeExt.rect;
+    if ((config.TEXT_NODE_RECT || "parent") === "range") {
+        let rangeRect = __pulsar_utils__.getTextNodeDocumentRect(node);
+        if (rangeRect) {
+            rect = rangeRect;
+        }
+    }
 
     // 'tv' is short for 'text node vision information'
     let tv = __pulsar_utils__.formatDOMRect(rect);

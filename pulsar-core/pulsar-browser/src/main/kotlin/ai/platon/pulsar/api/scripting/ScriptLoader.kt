@@ -143,7 +143,7 @@ open class ScriptLoader(
             "ATTR_TEXT_NODE_VI" to AppConstants.PULSAR_ATTR_TEXT_NODE_VI,
             "ATTR_TEXT_NODE_VI_TRUNCATED" to AppConstants.PULSAR_ATTR_TEXT_NODE_VI_TRUNCATED,
             "TEXT_NODE_RECT" to "parent",
-            "TEXT_NODE_RECT_MAX_PER_ELEMENT" to 8,
+            "TEXT_NODE_RECT_MAX_PER_ELEMENT" to 0,
             "TEXT_NODE_RECT_MAX_TOTAL" to 0,
             "TEXT_NODE_RECT_SKIP_WHITESPACE" to true
         ).forEach { (name, value) -> jsInitParameters.getOrPut(name) { value } }

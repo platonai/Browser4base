@@ -78,7 +78,7 @@ function loadScript(filename) {
             debug: 0,
             VI_COMPRESSION: 'none',
             TEXT_NODE_RECT: 'parent',
-            TEXT_NODE_RECT_MAX_PER_ELEMENT: 8,
+            TEXT_NODE_RECT_MAX_PER_ELEMENT: 0,
             TEXT_NODE_RECT_MAX_TOTAL: 0,
             TEXT_NODE_RECT_SKIP_WHITESPACE: true,
         };
@@ -147,7 +147,7 @@ function ensureConfig() {
         debug: 0,
         VI_COMPRESSION: 'none',
         TEXT_NODE_RECT: 'parent',
-        TEXT_NODE_RECT_MAX_PER_ELEMENT: 8,
+        TEXT_NODE_RECT_MAX_PER_ELEMENT: 0,
         TEXT_NODE_RECT_MAX_TOTAL: 0,
         TEXT_NODE_RECT_SKIP_WHITESPACE: true,
     };

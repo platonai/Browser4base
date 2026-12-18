@@ -27,8 +27,8 @@ class ScriptLoaderTest {
             "the preload bundle must receive the default text node rect mode")
         assertTrue(js.contains("\"ATTR_TEXT_NODE_VI_TRUNCATED\":\"tvt\""),
             "the preload bundle must know the truncation attribute")
-        assertTrue(js.contains("\"TEXT_NODE_RECT_MAX_PER_ELEMENT\":8"),
-            "the preload bundle must cap the tvN count per element")
+        assertTrue(js.contains("\"TEXT_NODE_RECT_MAX_PER_ELEMENT\":0"),
+            "the preload bundle must leave the per-element tvN budget unlimited by default")
         assertTrue(js.contains("\"TEXT_NODE_RECT_MAX_TOTAL\":0"),
             "the preload bundle must disable the document-wide cap by default")
         assertTrue(js.contains("\"TEXT_NODE_RECT_SKIP_WHITESPACE\":true"),
