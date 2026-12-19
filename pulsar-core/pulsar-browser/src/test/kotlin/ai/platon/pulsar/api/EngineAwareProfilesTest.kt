@@ -7,6 +7,7 @@ import ai.platon.pulsar.common.browser.BrowserType
 import ai.platon.pulsar.common.browser.EnginePaths
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Tag
@@ -88,6 +89,15 @@ class EngineAwareProfilesTest {
         assertEquals(chromiumId, moliId)
         assertEquals(chromiumId.hashCode(), moliId.hashCode())
         assertEquals(0, chromiumId.compareTo(moliId))
+    }
+
+    @Test
+    @DisplayName("engine ids reject dot path segments")
+    fun engineIdsRejectDotSegments() {
+        assertThrows(IllegalArgumentException::class.java) { EnginePaths.normalizeEngineId(".") }
+        assertThrows(IllegalArgumentException::class.java) { EnginePaths.normalizeEngineId("..") }
+        assertThrows(IllegalArgumentException::class.java) { EnginePaths.ofEngineId("..") }
+        assertThrows(IllegalArgumentException::class.java) { ProfilePaths.defaultContextDir("..") }
     }
 
     @Test

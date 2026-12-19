@@ -627,9 +627,7 @@ open class BrowserSettings constructor(
      * encode everything engine-specific.
      */
     val engineId: String
-        get() = runCatching { BrowserEngineRegistry.resolve(config[BROWSER_ENGINE]) }
-            .getOrNull()?.engineId
-            ?: BrowserEngineRegistry.CHROMIUM_ENGINE_ID
+        get() = BrowserEngineRegistry.resolve(config[BROWSER_ENGINE]).engineId
 
     /**
      * The CDP transport mode of this browser (issue #20).
@@ -644,8 +642,7 @@ open class BrowserSettings constructor(
     val cdpTransport: CdpTransportMode
         get() {
             CdpTransportMode.fromStringOrNull(config[BROWSER_CDP_TRANSPORT])?.let { return it }
-            val engine = runCatching { BrowserEngineRegistry.resolve(config[BROWSER_ENGINE]) }.getOrNull()
-            return engine?.defaultCdpTransport ?: CdpTransportMode.HTTP
+            return BrowserEngineRegistry.resolve(config[BROWSER_ENGINE]).defaultCdpTransport
         }
 
     /**
@@ -677,9 +674,8 @@ open class BrowserSettings constructor(
         if (!isSocketUrl(url)) {
             return CdpTransportMode.HTTP
         }
-        val engineDefault = runCatching { BrowserEngineRegistry.resolve(config[BROWSER_ENGINE]) }
-            .getOrNull()?.defaultCdpTransport
-        return engineDefault?.takeIf { it != CdpTransportMode.HTTP } ?: CdpTransportMode.BROWSER_WS
+        val engineDefault = BrowserEngineRegistry.resolve(config[BROWSER_ENGINE]).defaultCdpTransport
+        return engineDefault.takeIf { it != CdpTransportMode.HTTP } ?: CdpTransportMode.BROWSER_WS
     }
 
     private fun isSocketUrl(url: String): Boolean {

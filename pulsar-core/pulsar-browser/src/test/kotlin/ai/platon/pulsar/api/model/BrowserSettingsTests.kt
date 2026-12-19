@@ -333,6 +333,24 @@ class BrowserSettingsTests {
     }
 
     @Test
+    @DisplayName("an unknown non-blank engine id fails loudly instead of falling back to Chromium")
+    fun testUnknownEngineIdFailsLoudly(): Unit = withCleanCdpSettings {
+        val engineConf = MutableConfig().apply {
+            this[CapabilityTypes.BROWSER_ENGINE] = "no-such-engine"
+        }
+        val settings = BrowserSettings(engineConf)
+        assertFailsWith<IllegalArgumentException> { settings.engineId }
+        assertFailsWith<IllegalArgumentException> { settings.cdpTransport }
+
+        val socketConf = MutableConfig().apply {
+            this[CapabilityTypes.BROWSER_ENGINE] = "no-such-engine"
+            this[CapabilityTypes.BROWSER_CDP_ENDPOINT] = SOCKET_URL
+        }
+        assertFailsWith<IllegalArgumentException> { BrowserSettings(socketConf).cdpEndpoint }
+        Unit
+    }
+
+    @Test
     @DisplayName("a ws endpoint never falls back to HTTP discovery")
     fun testWebSocketEndpointResolution() = withCleanCdpSettings {
         registerSocketEngine()

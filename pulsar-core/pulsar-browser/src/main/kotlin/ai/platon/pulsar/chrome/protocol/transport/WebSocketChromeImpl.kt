@@ -333,6 +333,7 @@ internal class WebSocketChromeImpl(
             if (existing.isOpen) {
                 return existing
             }
+            detachSession(tab.id)
             remoteDevTools.remove(tab.id, existing)
             runCatching { existing.close() }
         }
@@ -340,17 +341,21 @@ internal class WebSocketChromeImpl(
         // Not a `compute` block on purpose: creating the client may rebuild the shared mux,
         // which closes (and clears) every cached client, and that is a recursive map update.
         val created = createDevTools0(tab, config)
-        val raced = remoteDevTools.putIfAbsent(tab.id, created)
+        val raced = remoteDevTools.putIfAbsent(tab.id, created.devTools)
         if (raced == null) {
-            return created
+            created.sessionId?.let { sessionIdsByTab[tab.id] = it }
+            return created.devTools
         }
         if (raced.isOpen) {
-            runCatching { created.close() }
+            created.sessionId?.let { detachSessionId(it) }
+            runCatching { created.devTools.close() }
             return raced
         }
-        remoteDevTools[tab.id] = created
+        detachSession(tab.id)
+        remoteDevTools[tab.id] = created.devTools
+        created.sessionId?.let { sessionIdsByTab[tab.id] = it }
         runCatching { raced.close() }
-        return created
+        return created.devTools
     }
 
     override fun discardDevTools(tab: BrowserTab) {
@@ -361,6 +366,10 @@ internal class WebSocketChromeImpl(
     /** Detach the flattened session of [tabId], if this service still owns one. */
     private fun detachSession(tabId: String) {
         val sessionId = sessionIdsByTab.remove(tabId) ?: return
+        detachSessionId(sessionId)
+    }
+
+    private fun detachSessionId(sessionId: String) {
         runCatching { flattenRpc?.command("Target.detachFromTarget", mapOf("sessionId" to sessionId)) }
             .onFailure {
                 logger.debug("Failed to detach the flattened session | {} | {}", sessionId, it.message)
@@ -406,7 +415,7 @@ internal class WebSocketChromeImpl(
 
     private fun browserTabOf(node: JsonNode): BrowserTab? = browserTabOf(node, host, port)
 
-    private fun createDevTools0(tab: BrowserTab, config: DevToolsConfig): RemoteDevTools {
+    private fun createDevTools0(tab: BrowserTab, config: DevToolsConfig): AttachedDevTools {
         if (isFlatten) {
             return createFlattenedDevTools(tab, config)
         }
@@ -415,7 +424,7 @@ internal class WebSocketChromeImpl(
         val pageUrl = tab.webSocketDebuggerUrl?.takeIf { it.isNotBlank() }
             ?: pageWebSocketUrl(host, port, tab.id)
         val pageLevelTransport = transportFactory.create(URI.create(pageUrl))
-        return ChromeDevToolsImpl(browserLevelTransport, pageLevelTransport, config)
+        return AttachedDevTools(ChromeDevToolsImpl(browserLevelTransport, pageLevelTransport, config))
     }
 
     /**
@@ -424,8 +433,12 @@ internal class WebSocketChromeImpl(
      *
      * Targets of such an engine are connection-scoped, so discovery, attach and page commands
      * must all use the same [CdpConnectionMux].
+     *
+     * The returned session id is recorded by the caller only once the client wins the cache
+     * slot, so a losing or replaced client can still detach its own session without corrupting
+     * the tab→session mapping of the client that stays cached.
      */
-    private fun createFlattenedDevTools(tab: BrowserTab, config: DevToolsConfig): RemoteDevTools {
+    private fun createFlattenedDevTools(tab: BrowserTab, config: DevToolsConfig): AttachedDevTools {
         val result = browserCommand(
             "Target.attachToTarget",
             mapOf("targetId" to tab.id, "flatten" to true),
@@ -436,10 +449,15 @@ internal class WebSocketChromeImpl(
         val mux = flattenMux()
         val browserChannel = mux.browserChannel()
         val sessionChannel = mux.sessionChannel(sessionId)
-        sessionIdsByTab[tab.id] = sessionId
         logger.debug("Attached to target {} on the flattened connection | session {}", tab.id, sessionId)
-        return ChromeDevToolsImpl(browserChannel, sessionChannel, config)
+        return AttachedDevTools(ChromeDevToolsImpl(browserChannel, sessionChannel, config), sessionId)
     }
+
+    /** A freshly created client plus the flattened session it owns, recorded only when cached. */
+    private data class AttachedDevTools(
+        val devTools: RemoteDevTools,
+        val sessionId: String? = null,
+    )
 
     private fun browserCommand(method: String, params: Map<String, Any?> = emptyMap()): JsonNode {
         if (closed.get()) {

@@ -66,6 +66,9 @@ data class EnginePaths(
 
         private fun requireLegalSegment(segment: String, name: String) {
             require(segment.isNotBlank()) { "The engine '$name' must not be blank" }
+            require(segment != "." && segment != "..") {
+                "The engine '$name' must be a plain path segment, got '$segment'"
+            }
             require(segment.all { it.isLetterOrDigit() || it == '-' || it == '_' || it == '.' }) {
                 "The engine '$name' must be a plain path segment, got '$segment'"
             }
