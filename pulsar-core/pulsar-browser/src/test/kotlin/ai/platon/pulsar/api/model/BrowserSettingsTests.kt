@@ -7,17 +7,22 @@ import ai.platon.pulsar.api.InteractSettings
 import ai.platon.pulsar.api.engine.BrowserEngineProvider
 import ai.platon.pulsar.api.engine.BrowserEngineRegistry
 import ai.platon.pulsar.chrome.ChromeService
+import ai.platon.pulsar.common.browser.BrowserProfileMode
 import ai.platon.pulsar.common.browser.BrowserType
 import ai.platon.pulsar.common.browser.InteractLevel
 import ai.platon.pulsar.common.config.CapabilityTypes
 import ai.platon.pulsar.common.config.ImmutableConfig
 import ai.platon.pulsar.common.config.MutableConfig
+import ai.platon.pulsar.common.config.VolatileConfig
 import ai.platon.pulsar.common.serialize.json.pulsarObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import org.junit.jupiter.api.DisplayName
+import java.time.Duration
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class BrowserSettingsTests {
@@ -366,6 +371,130 @@ class BrowserSettingsTests {
         }
     }
 
+    @Test
+    @DisplayName("displayMode getter is side-effect free")
+    fun testDisplayModeGetterDoesNotMutateSystemProperties() {
+        val keys = listOf(
+            CapabilityTypes.BROWSER_DISPLAY_MODE,
+            CapabilityTypes.BROWSER_LAUNCH_SUPERVISOR_PROCESS,
+            CapabilityTypes.BROWSER_LAUNCH_SUPERVISOR_PROCESS_ARGS,
+        )
+        val previous = keys.associateWith { System.getProperty(it) }
+        keys.forEach { System.clearProperty(it) }
+        System.setProperty(CapabilityTypes.BROWSER_LAUNCH_SUPERVISOR_PROCESS, "/usr/bin/xvfb-run")
+        try {
+            val conf = MutableConfig().apply {
+                this[CapabilityTypes.BROWSER_DISPLAY_MODE] = DisplayMode.HEADLESS.name
+            }
+            val settings = BrowserSettings(conf)
+
+            assertEquals(DisplayMode.HEADLESS, settings.displayMode)
+            assertNull(System.getProperty(CapabilityTypes.BROWSER_DISPLAY_MODE))
+            assertEquals(
+                "/usr/bin/xvfb-run",
+                System.getProperty(CapabilityTypes.BROWSER_LAUNCH_SUPERVISOR_PROCESS)
+            )
+        } finally {
+            keys.forEach { key ->
+                previous[key]?.let { System.setProperty(key, it) } ?: System.clearProperty(key)
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("maxOpenTabs writes to the target config without touching system properties")
+    fun testMaxOpenTabsWithConfDoesNotMutateSystemProperties() {
+        val key = CapabilityTypes.BROWSER_MAX_OPEN_TABS
+        val previous = System.getProperty(key)
+        System.clearProperty(key)
+        try {
+            val conf = MutableConfig()
+            BrowserSettings.maxOpenTabs(12, conf)
+
+            assertEquals("12", conf[key])
+            assertNull(System.getProperty(key))
+        } finally {
+            restoreSystemProperties(mapOf(key to previous))
+        }
+    }
+
+    @Test
+    @DisplayName("profile mode helpers write only to the provided config")
+    fun testProfileModeHelpersDoNotMutateSystemProperties() {
+        val keys = listOf(
+            CapabilityTypes.BROWSER_PROFILE_MODE,
+            CapabilityTypes.BROWSER_TYPE,
+            CapabilityTypes.PRIVACY_AGENT_GENERATOR_CLASS,
+            CapabilityTypes.PRIVACY_CONTEXT_NUMBER,
+            CapabilityTypes.BROWSER_CONTEXT_NUMBER,
+            CapabilityTypes.BROWSER_MAX_OPEN_TABS,
+            CapabilityTypes.FETCH_TASK_TIMEOUT,
+            CapabilityTypes.PRIVACY_CONTEXT_IDLE_TIMEOUT,
+            CapabilityTypes.BROWSER_SPA_MODE,
+        )
+        val previous = keys.associateWith { System.getProperty(it) }
+        keys.forEach { System.clearProperty(it) }
+        try {
+            val conf = MutableConfig()
+            BrowserSettings.withBrowserContextMode(BrowserProfileMode.DEFAULT, BrowserType.DEFAULT, conf)
+
+            assertEquals(BrowserProfileMode.DEFAULT.name, conf[CapabilityTypes.BROWSER_PROFILE_MODE])
+            assertEquals("50", conf[CapabilityTypes.BROWSER_MAX_OPEN_TABS])
+            assertEquals("true", conf[CapabilityTypes.BROWSER_SPA_MODE])
+            keys.forEach { key ->
+                assertNull(System.getProperty(key), "System property $key must not be mutated")
+            }
+        } finally {
+            restoreSystemProperties(previous)
+        }
+    }
+
+    @Test
+    @DisplayName("SPA mode can be explicitly disabled with conf masking semantics")
+    fun testDisableSpaMasksFallbackValues() {
+        val server = MutableConfig().apply {
+            this[CapabilityTypes.BROWSER_SPA_MODE] = "true"
+            this[CapabilityTypes.FETCH_TASK_TIMEOUT] = Duration.ofDays(1000).toString()
+            this[CapabilityTypes.PRIVACY_CONTEXT_IDLE_TIMEOUT] = Duration.ofDays(1000).toString()
+        }
+        val session = VolatileConfig(server)
+
+        BrowserSettings.withSPA(false, session)
+
+        assertEquals("false", session[CapabilityTypes.BROWSER_SPA_MODE])
+        assertNull(session[CapabilityTypes.FETCH_TASK_TIMEOUT])
+        assertNull(session[CapabilityTypes.PRIVACY_CONTEXT_IDLE_TIMEOUT])
+        // The server configuration itself is untouched.
+        assertEquals("true", server[CapabilityTypes.BROWSER_SPA_MODE])
+        assertEquals(Duration.ofDays(1000).toString(), server[CapabilityTypes.FETCH_TASK_TIMEOUT])
+    }
+
+    @Test
+    @DisplayName("SPA mode can still be enabled through the conf overload")
+    fun testEnableSpaWithConf() {
+        val conf = MutableConfig()
+        BrowserSettings.withSPA(true, conf)
+
+        assertEquals("true", conf[CapabilityTypes.BROWSER_SPA_MODE])
+        assertNotNull(conf[CapabilityTypes.FETCH_TASK_TIMEOUT])
+        assertNotNull(conf[CapabilityTypes.PRIVACY_CONTEXT_IDLE_TIMEOUT])
+    }
+
+    @Test
+    @DisplayName("unknown display modes are rejected instead of silently becoming GUI")
+    fun testDisplayModeParsers() {
+        assertEquals(DisplayMode.HEADLESS, DisplayMode.fromString("headless"))
+        assertEquals(DisplayMode.GUI, DisplayMode.fromString(null))
+        assertNull(DisplayMode.fromStringOrNull("HEADLSS"))
+        assertFailsWith<IllegalArgumentException> { DisplayMode.fromString("HEADLSS") }
+    }
+
+    private fun restoreSystemProperties(previous: Map<String, String?>) {
+        previous.forEach { (key, value) ->
+            value?.let { System.setProperty(key, it) } ?: System.clearProperty(key)
+        }
+    }
+
     /** Run [block] without leaked `browser.engine` / CDP system properties from other tests. */
     private fun <T> withCleanCdpSettings(block: () -> T): T {
         val keys = listOf(
@@ -378,9 +507,7 @@ class BrowserSettingsTests {
         return try {
             block()
         } finally {
-            keys.forEach { key ->
-                previous[key]?.let { System.setProperty(key, it) } ?: System.clearProperty(key)
-            }
+            restoreSystemProperties(previous)
         }
     }
 

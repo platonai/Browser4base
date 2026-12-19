@@ -52,10 +52,20 @@ data class PulsarSettings(
     val profileMode: BrowserProfileMode? = null,
     val label: String? = null,
 ) {
+    /**
+     * Applies these settings to JVM-wide system properties.
+     * */
     fun overrideSystemProperties() {
         overrideConfigurationInternal(null)
     }
 
+    /**
+     * Applies these settings to [conf].
+     *
+     * Explicit fields take precedence over the [profileMode] preset: the profile preset is applied
+     * first (it may set max contexts, max open tabs and SPA), then every non-null field in this
+     * data class overrides those preset values. Null fields leave [conf] untouched.
+     * */
     fun overrideConfiguration(conf: MutableConfig) {
         overrideConfigurationInternal(conf)
     }
@@ -68,30 +78,49 @@ data class PulsarSettings(
             DisplayMode.SUPERVISED -> supervised(conf)
             else -> {}
         }
-        maxBrowsers?.let { maxBrowserContexts(maxBrowsers) }
+        maxBrowsers?.let { maxBrowserContexts(maxBrowsers, conf) }
         maxOpenTabs?.let { maxOpenTabs(maxOpenTabs, conf) }
-        spa?.takeIf { it }?.let { withSPA(conf) }
+        spa?.let { withSPA(it, conf) }
         interactSettings?.let { withInteractSettings(interactSettings, conf) }
     }
 
+    /**
+     * Fluent configuration helpers.
+     *
+     * Every helper accepts an optional [MutableConfig] `conf`:
+     * * `conf == null` writes JVM-wide system properties (global override).
+     * * `conf != null` writes only that config layer without mutating system properties.
+     *
+     * Unknown enum names are rejected or ignored, never silently coerced into a different mode.
+     * */
     companion object {
 
+        /**
+         * Parses capabilities into settings. Unspecified or invalid capabilities stay `null` so
+         * that [overrideConfiguration] does not overwrite existing configuration with defaults.
+         * */
         fun parse(capabilities: Map<String, Any?>? = null): PulsarSettings {
-            val spa: Boolean? = capabilities?.get("spa")?.toString()?.toBooleanStrictOrNull()
+            val spa: Boolean? = capabilities?.get("spa")?.toString()?.trim()?.toBooleanStrictOrNull()
             val displayMode: DisplayMode? = parseDisplayMode(capabilities)
-            val maxBrowsers: Int? = capabilities?.get("maxBrowsers")?.toString()?.toIntOrNull()
-            val maxOpenTabs: Int? = capabilities?.get("maxOpenTabs")?.toString()?.toIntOrNull()
-            val interactSettings: InteractSettings? = capabilities?.get("interactSettings")?.toString()?.let { InteractSettings.fromJsonOrNull(it) }
-            val interactLevel = parseInteractLevel(capabilities)
-            val profileMode = capabilities?.get("profileMode")?.toString()?.let { BrowserProfileMode.fromString(it) }
+            val maxBrowsers: Int? = capabilities?.get("maxBrowsers")?.toString()?.trim()?.toIntOrNull()
+            val maxOpenTabs: Int? = capabilities?.get("maxOpenTabs")?.toString()?.trim()?.toIntOrNull()
+            val interactSettings: InteractSettings? = capabilities?.get("interactSettings")?.toString()?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { InteractSettings.fromJsonOrNull(it) }
+                ?: parseInteractLevel(capabilities)?.let { InteractSettings.create(it) }
+            val profileMode = capabilities?.get("profileMode")?.toString()?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { BrowserProfileMode.fromStringOrNull(it) }
+            val label = capabilities?.get("label")?.toString()?.trim()?.takeIf { it.isNotEmpty() }
 
             return PulsarSettings(
                 spa = spa,
                 displayMode = displayMode,
                 maxBrowsers = maxBrowsers,
                 maxOpenTabs = maxOpenTabs,
+                interactSettings = interactSettings,
                 profileMode = profileMode,
-                interactSettings = interactSettings ?: InteractSettings.create(interactLevel ?: InteractLevel.DEFAULT),
+                label = label,
             )
         }
 
@@ -106,8 +135,7 @@ data class PulsarSettings(
         private fun parseDisplayMode(capabilities: Map<String, Any?>?): DisplayMode? {
             // 1. Explicit displayMode string takes priority.
             val displayMode = capabilities?.get("displayMode")?.toString()
-                ?.takeIf { it.isNotEmpty() }
-                ?.let { DisplayMode.fromString(it) }
+                ?.let { DisplayMode.fromStringOrNull(it) }
             if (displayMode != null) return displayMode
 
             // 2. Fall back to the headed boolean flag.
@@ -132,18 +160,12 @@ data class PulsarSettings(
             val normalizedInteractLevel = normalizeInteractLevelAlias(rawInteractLevel)
 
             return sequenceOf(normalizedInteractLevel, rawInteractLevel)
-                .filterNotNull()
                 .distinct()
-                .mapNotNull { value -> runCatching { InteractLevel.from(value) }.getOrNull() }
-                .firstOrNull()
+                .firstNotNullOfOrNull { InteractLevel.fromOrNull(it) }
         }
 
         private fun normalizeInteractLevelAlias(value: String): String {
-            val normalized = value.trim().uppercase().replace('-', '_').replace(' ', '_')
-            return when (normalized) {
-                "FASTEST" -> "FASTEST"
-                else -> normalized
-            }
+            return value.trim().uppercase().replace('-', '_').replace(' ', '_')
         }
 
         @JvmStatic
@@ -341,12 +363,7 @@ data class PulsarSettings(
         @JvmStatic
         @JvmOverloads
         fun maxOpenTabs(n: Int, conf: MutableConfig? = null): Companion {
-            // BrowserSettings.maxOpenTabs does not currently accept conf; we fallback to system property for conf=null
-            if (conf == null) {
-                BrowserSettings.maxOpenTabs(n)
-            } else {
-                conf[BROWSER_MAX_OPEN_TABS] = "$n"
-            }
+            BrowserSettings.maxOpenTabs(n, conf)
             return PulsarSettings
         }
 
@@ -357,6 +374,16 @@ data class PulsarSettings(
         @JvmStatic
         @JvmOverloads
         fun withSPA(conf: MutableConfig? = null) = withSinglePageApplication(conf)
+
+        /**
+         * Enable or explicitly disable single page application mode.
+         * */
+        @JvmStatic
+        @JvmOverloads
+        fun withSPA(enabled: Boolean, conf: MutableConfig? = null): Companion {
+            BrowserSettings.withSPA(enabled, conf)
+            return PulsarSettings
+        }
 
         /**
          * Tell the system to work with single page application.
@@ -370,6 +397,16 @@ data class PulsarSettings(
         }
 
         /**
+         * Disable single page application mode explicitly.
+         * */
+        @JvmStatic
+        @JvmOverloads
+        fun disableSPA(conf: MutableConfig? = null): Companion {
+            BrowserSettings.disableSPA(conf)
+            return PulsarSettings
+        }
+
+        /**
          * Defines the level of interaction with a webpage during crawling.
          *
          * Higher levels involve more interaction (e.g., scrolling, clicking),
@@ -378,7 +415,6 @@ data class PulsarSettings(
         @JvmStatic
         @JvmOverloads
         fun withInteractLevel(level: InteractLevel, conf: MutableConfig? = null): Companion {
-            // Interact settings modify config via settings override; no direct conf mapping here
             val settings = InteractSettings.create(level)
             BrowserSettings.withInteractSettings(settings, conf)
             return PulsarSettings
@@ -390,11 +426,12 @@ data class PulsarSettings(
         @JvmStatic
         @JvmOverloads
         fun withInteractSettings(settings: InteractSettings, conf: MutableConfig? = null): Companion {
-            // Interact settings override system properties; conf routing is handled inside settings if needed
             BrowserSettings.withInteractSettings(settings, conf)
             return PulsarSettings
         }
 
+        @JvmStatic
+        @JvmOverloads
         fun withDOMSettlePolicy(domSettlePolicy: DomSettlePolicy, conf: MutableConfig? = null): Companion {
             val settings = InteractSettings.DEFAULT.copy(domSettlePolicy = domSettlePolicy)
             BrowserSettings.withInteractSettings(settings, conf)
@@ -421,10 +458,11 @@ data class PulsarSettings(
          * @throws IllegalArgumentException If the provided `provider` is null.
          */
         @JvmStatic
-        fun withLLM(provider: String, name: String, apiKey: String): Companion {
-            withLLMProvider(provider)
-            withLLMName(name)
-            withLLMAPIKey(apiKey)
+        @JvmOverloads
+        fun withLLM(provider: String, name: String, apiKey: String, conf: MutableConfig? = null): Companion {
+            withLLMProvider(provider, conf)
+            withLLMName(name, conf)
+            withLLMAPIKey(apiKey, conf)
             return PulsarSettings
         }
 
@@ -450,12 +488,14 @@ data class PulsarSettings(
          * @throws IllegalArgumentException If the provided `provider` is null.
          */
         @JvmStatic
-        fun withLLMProvider(provider: String?): Companion {
-            // Validate that the provider is not null
+        @JvmOverloads
+        fun withLLMProvider(provider: String?, conf: MutableConfig? = null): Companion {
             requireNotNull(provider) { "$LLM_PROVIDER NOT set" }
-
-            // Set the LLM provider as a system property
-            System.setProperty(LLM_PROVIDER, provider)
+            if (conf == null) {
+                System.setProperty(LLM_PROVIDER, provider)
+            } else {
+                conf[LLM_PROVIDER] = provider
+            }
             return PulsarSettings
         }
 
@@ -479,12 +519,14 @@ data class PulsarSettings(
          * @throws IllegalArgumentException If the provided name is null.
          */
         @JvmStatic
-        fun withLLMName(name: String?): Companion {
-            // Validate that the LLM name is not null
+        @JvmOverloads
+        fun withLLMName(name: String?, conf: MutableConfig? = null): Companion {
             requireNotNull(name) { "$LLM_NAME NOT set" }
-
-            // Set the LLM name as a system property
-            System.setProperty(LLM_NAME, name)
+            if (conf == null) {
+                System.setProperty(LLM_NAME, name)
+            } else {
+                conf[LLM_NAME] = name
+            }
             return PulsarSettings
         }
 
@@ -508,13 +550,14 @@ data class PulsarSettings(
          * @throws IllegalArgumentException If the provided API key is null, indicating that a valid key is required.
          */
         @JvmStatic
-        fun withLLMAPIKey(key: String?): Companion {
-            // Validate that the API key is not null before setting it as a system property.
+        @JvmOverloads
+        fun withLLMAPIKey(key: String?, conf: MutableConfig? = null): Companion {
             requireNotNull(key) { "$LLM_API_KEY not set" }
-
-            // Set the provided API key as a system property for global access.
-            System.setProperty(LLM_API_KEY, key)
-
+            if (conf == null) {
+                System.setProperty(LLM_API_KEY, key)
+            } else {
+                conf[LLM_API_KEY] = key
+            }
             return PulsarSettings
         }
     }

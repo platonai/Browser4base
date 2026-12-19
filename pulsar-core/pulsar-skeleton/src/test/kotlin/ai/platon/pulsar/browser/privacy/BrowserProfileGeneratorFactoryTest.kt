@@ -2,10 +2,13 @@ package ai.platon.pulsar.browser.privacy
 
 import ai.platon.pulsar.browser.privacy.BrowserProfileGeneratorFactory.Companion.BROWSER_CONTEXT_MODE_TO_AGENTS
 import ai.platon.pulsar.common.config.ImmutableConfig
+import ai.platon.pulsar.common.config.MutableConfig
 import ai.platon.pulsar.skeleton.PulsarSettings
 import org.junit.jupiter.api.Assertions
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class BrowserProfileGeneratorFactoryTest {
     @Test
@@ -26,6 +29,40 @@ class BrowserProfileGeneratorFactoryTest {
         // BrowserProfileGeneratorFactory.generators is a companion, and the conf from the last test case is used
         // might be a bug
         // assertTrue { generator2.conf === conf }
+    }
+
+    @Test
+    fun generatorDoesNotWriteJvmWideBrowserSystemProperties() {
+        val keys = listOf(
+            "browser.profile.mode",
+            "browser.context.number",
+            "privacy.context.number",
+            "browser.max.open.tabs",
+            "browser.type",
+            "privacy.agent.generator.class",
+            "browser.spa.mode",
+        )
+        val previous = keys.associateWith { System.getProperty(it) }
+        keys.forEach { System.clearProperty(it) }
+        try {
+            val conf = MutableConfig().apply {
+                set("browser.profile.mode", "SEQUENTIAL")
+                set("browser.context.number", "4")
+                set("privacy.context.number", "4")
+                set("browser.max.open.tabs", "8")
+            }
+
+            val generator = BrowserProfileGeneratorFactory(conf).generator
+
+            assertTrue(generator is SequentialBrowserProfileGenerator)
+            keys.forEach { key ->
+                assertNull(System.getProperty(key), "reading the generator must not write $key to System properties")
+            }
+        } finally {
+            keys.forEach { key ->
+                previous[key]?.let { System.setProperty(key, it) } ?: System.clearProperty(key)
+            }
+        }
     }
 
     @Test

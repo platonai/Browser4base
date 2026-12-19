@@ -46,13 +46,26 @@ enum class InteractLevel(val description: String) {
 
     companion object {
         /**
-         * Parses a string to an InteractLevel, falling back to DEFAULT if invalid or empty.
+         * Parses a string to an InteractLevel, returning `null` if it is missing or unknown.
+         */
+        fun fromOrNull(value: String?): InteractLevel? {
+            val normalized = value?.trim()?.takeIf { it.isNotBlank() } ?: return null
+            return entries.firstOrNull { it.name.equals(normalized, ignoreCase = true) }
+        }
+
+        /**
+         * Parses a string to an InteractLevel, falling back to DEFAULT only when the value is
+         * missing. An unknown non-empty value is rejected.
          */
         fun from(value: String?): InteractLevel {
-            return value?.trim()
-                ?.takeIf { it.isNotBlank() }
-                ?.let { runCatching { valueOf(it.uppercase()) }.getOrNull() }
-                ?: DEFAULT
+            val trimmed = value?.trim().orEmpty()
+            if (trimmed.isEmpty()) {
+                return DEFAULT
+            }
+            return fromOrNull(trimmed)
+                ?: throw IllegalArgumentException(
+                    "Unknown interact level: '$value', expected one of ${entries.joinToString()}"
+                )
         }
     }
 }

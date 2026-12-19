@@ -8,6 +8,7 @@ import java.io.InputStream
 import java.nio.file.Path
 import java.time.Duration
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Configuration with relaxed property binding across Spring `Environment`, JVM system properties,
@@ -38,6 +39,14 @@ abstract class AbstractRelaxedConfiguration {
     var name = "Configuration#" + hashCode()
 
     private val multiSourceProperties: MultiSourceProperties
+
+    /**
+     * Property variants explicitly removed from this configuration layer.
+     *
+     * A masked key hides values from every underlying source, including a fallback config,
+     * so a session-level `unset` can override a server-level or global value.
+     */
+    private val maskedProperties: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /**
      * Spring core is the first-class dependency now.
@@ -93,40 +102,57 @@ abstract class AbstractRelaxedConfiguration {
      * @param value property value.
      */
     protected open operator fun set(name: String, value: String?) {
-        val variants = getPropertyNameVariants(name)
-
-        // Remove all variants to ensure complete removal
-        variants.forEach { variant ->
-            if (value != null) {
-                multiSourceProperties[variant] = value
-            } else {
-                unset(name)
-            }
+        if (value == null) {
+            unset(name)
+            return
         }
 
-//        val kebabName = PropertyNameStyle.toDotSeparatedKebabCase(name)
-//        if (value != null) {
-//            multiSourceProperties[kebabName] = value
-//        } else {
-//            unset(kebabName)
-//        }
+        val variants = getPropertyNameVariants(name)
+
+        // Setting a value clears any tombstone from a previous unset.
+        variants.forEach { variant ->
+            maskedProperties.remove(variant)
+            multiSourceProperties[variant] = value
+        }
     }
 
     protected open fun unset(name: String) {
         val variants = getPropertyNameVariants(name)
 
-        // Remove all variants to ensure complete removal
+        // Remove all variants and record a tombstone so lower layers (including the fallback
+        // config) cannot resurrect the value.
         variants.forEach { variant ->
+            multiSourceProperties.unset(variant)
+            maskedProperties.add(variant)
+        }
+    }
+
+    /**
+     * Removes the property from this layer without recording a tombstone.
+     *
+     * Used for internal expiry, where the value should fall back to lower layers again.
+     */
+    protected fun unsetLocal(name: String) {
+        getPropertyNameVariants(name).forEach { variant ->
             multiSourceProperties.unset(variant)
         }
     }
 
+    /**
+     * Returns true if the key has been masked by [unset] on this configuration layer.
+     */
+    protected fun isMasked(name: String): Boolean {
+        return getPropertyNameVariants(name).any { it in maskedProperties }
+    }
+
     protected open fun clear() {
+        maskedProperties.clear()
         multiSourceProperties.clear()
     }
 
     protected open fun reset(conf: MultiSourceProperties) {
         multiSourceProperties.reload()
+        maskedProperties.clear()
         conf.iterator().forEach { (key, value) -> set(key, value) }
     }
 
@@ -146,6 +172,10 @@ abstract class AbstractRelaxedConfiguration {
      * @return The property value, or null if not found
      * */
     fun getUnrelaxed(name: String): String? {
+        if (name in maskedProperties) {
+            return null
+        }
+
         val value = multiSourceProperties.getVolatile(name)
         if (value != null) {
             return value
@@ -193,6 +223,22 @@ abstract class AbstractRelaxedConfiguration {
     open operator fun get(name: String): String? {
         val variants = getPropertyNameVariants(name)
         return variants.firstNotNullOfOrNull { variant -> getUnrelaxed(variant) }
+    }
+
+    /**
+     * Retrieves the value from the dynamic/in-memory layer of this configuration only.
+     *
+     * Unlike [get], this method does not consult the Spring [Environment], JVM system properties,
+     * OS environment variables, local configuration files or a fallback configuration. It is
+     * intended for layer-aware reads of session-scoped overrides that must not be shadowed by
+     * global overrides.
+     */
+    open fun getVolatile(name: String): String? {
+        if (isMasked(name)) {
+            return null
+        }
+        val variants = getPropertyNameVariants(name)
+        return variants.firstNotNullOfOrNull { variant -> multiSourceProperties.getVolatile(variant) }
     }
 
     /**

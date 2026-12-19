@@ -35,14 +35,18 @@ open class VolatileConfig: MutableConfig {
         val value = super.get(name)
         if (value != null) {
             if (!isExpired(name)) {
-                return super.get(name, defaultValue)
+                return value
             } else {
                 if (logger.isTraceEnabled) {
                     logger.trace("Session config (with default) {} is expired", name)
                 }
                 ttls.remove(name)
-                super.unset(name)
+                unsetLocal(name)
             }
+        }
+
+        if (isMasked(name)) {
+            return defaultValue
         }
 
         return fallbackConfig?.get(name, defaultValue) ?: defaultValue
@@ -58,8 +62,12 @@ open class VolatileConfig: MutableConfig {
                     logger.trace("Session config {} is expired", name)
                 }
                 ttls.remove(name)
-                super.unset(name)
+                unsetLocal(name)
             }
+        }
+
+        if (isMasked(name)) {
+            return null
         }
 
         return fallbackConfig?.get(name)
@@ -87,7 +95,7 @@ open class VolatileConfig: MutableConfig {
             ttls[name] = ttl
         } else {
             ttls.remove(name)
-            super.unset(name)
+            unsetLocal(name)
         }
     }
 

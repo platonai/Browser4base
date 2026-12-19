@@ -4,6 +4,8 @@ import ai.platon.pulsar.common.browser.BrowserProfileMode
 import ai.platon.pulsar.common.browser.BrowserType
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
@@ -43,5 +45,15 @@ class BrowserIdProfileModeTest {
     fun emptyContextModeResolvesToTheDefaultBrowserId() {
         assertEquals(BrowserId.createDefault(), BrowserId.create(BrowserProfileMode.fromString(null)))
         assertEquals(BrowserId.createDefault(), BrowserId.create(BrowserProfileMode.fromString("")))
+    }
+
+    @Test
+    @DisplayName("unknown profile modes are rejected instead of silently becoming DEFAULT")
+    fun unknownProfileModesAreRejected() {
+        assertNull(BrowserProfileMode.fromStringOrNull("not-a-mode"))
+        assertThrows(IllegalArgumentException::class.java) {
+            BrowserProfileMode.fromString("not-a-mode")
+        }
+        assertEquals(BrowserProfileMode.DEFAULT, BrowserProfileMode.fromString("default"))
     }
 }

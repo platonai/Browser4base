@@ -27,6 +27,16 @@ open class BrowserSettings constructor(
      * */
     val config: ImmutableConfig = ImmutableConfig(loadDefaults = true)
 ) {
+    /**
+     * Settings helpers.
+     *
+     * Every setter accepts an optional [MutableConfig] `conf`:
+     * * `conf == null` writes JVM-wide system properties (global override, affects all sessions).
+     * * `conf != null` writes only the given config layer and never mutates system properties.
+     *
+     * Clearing a value on a config layer records a tombstone, so the cleared value also hides a
+     * fallback configuration value for that layer.
+     * */
     companion object {
         private val logger = getLogger(BrowserSettings::class)
 
@@ -77,6 +87,13 @@ open class BrowserSettings constructor(
             return BrowserSettings
         }
 
+        /**
+         * Applies the profile mode and browser type from [sourceConf] using [withBrowserContextMode].
+         *
+         * Note: when [targetConf] is `null`, the resolved preset (profile mode, browser type,
+         * contexts, max tabs, SPA) is written to JVM-wide system properties. Pass an explicit
+         * [targetConf] to keep the override scoped to one session.
+         * */
         @JvmStatic
         fun overrideBrowserContextMode(sourceConf: ImmutableConfig, targetConf: MutableConfig? = null): Companion {
             val modeString = sourceConf[BROWSER_PROFILE_MODE]?.uppercase()
@@ -89,6 +106,13 @@ open class BrowserSettings constructor(
         fun withBrowserContextMode(contextMode: BrowserProfileMode, conf: MutableConfig? = null): Companion =
             withBrowserContextMode(contextMode, BrowserType.DEFAULT, conf)
 
+        /**
+         * Applies a browser profile preset.
+         *
+         * `DEFAULT`, `SYSTEM_DEFAULT` and `PROTOTYPE` presets configure one browser context,
+         * 50 open tabs and SPA mode. Explicit setters called afterwards override these preset
+         * values.
+         * */
         @JvmStatic
         fun withBrowserContextMode(
             profileMode: BrowserProfileMode,
@@ -123,7 +147,7 @@ open class BrowserSettings constructor(
                 }
             }
 
-            return this
+            return BrowserSettings
         }
 
         private fun withSystemDefaultBrowserInternal(browserType: BrowserType, conf: MutableConfig? = null): Companion {
@@ -133,7 +157,7 @@ open class BrowserSettings constructor(
             } else {
                 conf[PRIVACY_AGENT_GENERATOR_CLASS] = classReference
             }
-            withBrowser(browserType, conf).maxBrowserContexts(1, conf).maxOpenTabs(50).withSPA(conf)
+            withBrowser(browserType, conf).maxBrowserContexts(1, conf).maxOpenTabs(50, conf).withSPA(conf)
             return BrowserSettings
         }
 
@@ -144,7 +168,7 @@ open class BrowserSettings constructor(
             } else {
                 conf[PRIVACY_AGENT_GENERATOR_CLASS] = classReference
             }
-            withBrowser(browserType, conf).maxBrowserContexts(1, conf).maxOpenTabs(50).withSPA(conf)
+            withBrowser(browserType, conf).maxBrowserContexts(1, conf).maxOpenTabs(50, conf).withSPA(conf)
             return BrowserSettings
         }
 
@@ -155,7 +179,7 @@ open class BrowserSettings constructor(
             } else {
                 conf[PRIVACY_AGENT_GENERATOR_CLASS] = classReference
             }
-            withBrowser(browserType, conf).maxBrowserContexts(1, conf).maxOpenTabs(50).withSPA(conf)
+            withBrowser(browserType, conf).maxBrowserContexts(1, conf).maxOpenTabs(50, conf).withSPA(conf)
             return BrowserSettings
         }
 
@@ -202,6 +226,9 @@ open class BrowserSettings constructor(
 
         /**
          * Launch the browser in GUI mode.
+         *
+         * Clears/masks the supervisor process configuration and sets display mode to GUI. Falls
+         * back to [headless] when the current environment does not support a GUI.
          * */
         @JvmStatic
         fun withGUI(conf: MutableConfig? = null): Companion {
@@ -235,6 +262,8 @@ open class BrowserSettings constructor(
 
         /**
          * Launch the browser in headless mode.
+         *
+         * Clears/masks the supervisor process configuration and sets display mode to HEADLESS.
          * */
         @JvmStatic
         fun headless(conf: MutableConfig? = null): Companion {
@@ -294,13 +323,22 @@ open class BrowserSettings constructor(
         }
 
         /**
-         * Set the max number to open tabs in each browser context
+         * Set the max number to open tabs in each browser context.
+         *
+         * Writes `browser.max.open.tabs` to [conf] when provided, otherwise to JVM system
+         * properties. The value must be in `1..50`.
          * */
-        fun maxOpenTabs(n: Int): Companion {
+        @JvmStatic
+        @JvmOverloads
+        fun maxOpenTabs(n: Int, conf: MutableConfig? = null): Companion {
             require(n > 0) { "The number of open tabs has to be > 0" }
             require(n <= 50) { "The number of open tabs has to be <= 50" }
 
-            System.setProperty(BROWSER_MAX_OPEN_TABS, "$n")
+            if (conf == null) {
+                System.setProperty(BROWSER_MAX_OPEN_TABS, "$n")
+            } else {
+                conf[BROWSER_MAX_OPEN_TABS] = "$n"
+            }
             return BrowserSettings
         }
 
@@ -309,18 +347,47 @@ open class BrowserSettings constructor(
          * To collect SPA data, the execution needs to have no timeout limit.
          * */
         @JvmStatic
-        fun withSPA(conf: MutableConfig? = null): Companion {
-            if (conf == null) {
-                System.setProperty(FETCH_TASK_TIMEOUT, Duration.ofDays(1000).toString())
-                System.setProperty(PRIVACY_CONTEXT_IDLE_TIMEOUT, Duration.ofDays(1000).toString())
-                System.setProperty(BROWSER_SPA_MODE, "true")
+        fun withSPA(conf: MutableConfig? = null): Companion = withSPA(true, conf)
+
+        /**
+         * Enable or explicitly disable single page application mode.
+         *
+         * Disabling SPA writes `browser.spa.mode=false` and clears/masks the SPA timeouts, so a
+         * session-level config can override a server-level or profile-level SPA default.
+         * */
+        @JvmStatic
+        @JvmOverloads
+        fun withSPA(enabled: Boolean, conf: MutableConfig? = null): Companion {
+            if (enabled) {
+                if (conf == null) {
+                    System.setProperty(FETCH_TASK_TIMEOUT, Duration.ofDays(1000).toString())
+                    System.setProperty(PRIVACY_CONTEXT_IDLE_TIMEOUT, Duration.ofDays(1000).toString())
+                    System.setProperty(BROWSER_SPA_MODE, "true")
+                } else {
+                    conf[FETCH_TASK_TIMEOUT] = Duration.ofDays(1000).toString()
+                    conf[PRIVACY_CONTEXT_IDLE_TIMEOUT] = Duration.ofDays(1000).toString()
+                    conf[BROWSER_SPA_MODE] = "true"
+                }
             } else {
-                conf[FETCH_TASK_TIMEOUT] = Duration.ofDays(1000).toString()
-                conf[PRIVACY_CONTEXT_IDLE_TIMEOUT] = Duration.ofDays(1000).toString()
-                conf[BROWSER_SPA_MODE] = "true"
+                if (conf == null) {
+                    System.setProperty(BROWSER_SPA_MODE, "false")
+                    System.clearProperty(FETCH_TASK_TIMEOUT)
+                    System.clearProperty(PRIVACY_CONTEXT_IDLE_TIMEOUT)
+                } else {
+                    conf[BROWSER_SPA_MODE] = "false"
+                    conf.unset(FETCH_TASK_TIMEOUT)
+                    conf.unset(PRIVACY_CONTEXT_IDLE_TIMEOUT)
+                }
             }
             return BrowserSettings
         }
+
+        /**
+         * Disable single page application mode explicitly.
+         * */
+        @JvmStatic
+        @JvmOverloads
+        fun disableSPA(conf: MutableConfig? = null): Companion = withSPA(false, conf)
 
         /**
          * Use the specified interact settings to interact with webpages.
@@ -434,7 +501,7 @@ open class BrowserSettings constructor(
             } else {
                 conf[FETCH_PAGE_AUTO_EXPORT_LIMIT] = Int.MAX_VALUE.toString()
             }
-            return this
+            return BrowserSettings
         }
 
         /**
@@ -453,7 +520,7 @@ open class BrowserSettings constructor(
             } else {
                 conf[FETCH_PAGE_AUTO_EXPORT_LIMIT] = limit.toString()
             }
-            return this
+            return BrowserSettings
         }
 
         /**
@@ -466,7 +533,7 @@ open class BrowserSettings constructor(
             } else {
                 conf[FETCH_PAGE_AUTO_EXPORT_LIMIT] = "0"
             }
-            return this
+            return BrowserSettings
         }
     }
 
@@ -522,12 +589,8 @@ open class BrowserSettings constructor(
      * */
     val displayMode
         get() = when {
-            Runtimes.hasOnlyHeadlessBrowser() -> {
-                // force headless mode if there is no display
-                headless()
-                DisplayMode.HEADLESS
-            }
-
+            // Force headless mode if there is no display, without mutating global system properties.
+            Runtimes.hasOnlyHeadlessBrowser() -> DisplayMode.HEADLESS
             config[BROWSER_DISPLAY_MODE] != null -> config.getEnum(BROWSER_DISPLAY_MODE, DisplayMode.HEADLESS)
             else -> DisplayMode.GUI
         }
