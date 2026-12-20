@@ -83,11 +83,7 @@ data class ProviderConfig(
  * @property explicit     `true` when the provider was named by `llm.provider`,
  *                        `false` when it was auto-detected from the configured keys.
  * @property otherConfiguredApiKeyNames API key names that are configured but were
- *                        **not** selected, in priority order.  A non-empty value
- *                        means the effective routing depends on the built-in
- *                        priority list — the classic surprise when a leftover key
- *                        of another provider shadows the provider the user just
- *                        configured.
+ *                        **not** selected, in registry (priority) order.
  */
 data class ProviderSelection(
     val provider: String,
@@ -163,6 +159,15 @@ object ChatModelFactory {
 
     /** The generic OpenAI base URL used for unknown OpenAI-compatible providers. */
     private const val DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
+
+    /** Default multi-key behavior: first usable provider in registry order wins. */
+    const val MULTI_KEY_POLICY_PRIORITY: String = "priority"
+
+    /** Multi-key behavior that rejects ambiguous configurations instead of guessing. */
+    const val MULTI_KEY_POLICY_ERROR: String = "error"
+
+    /** Warn only once when `llm.provider.multi-key-policy` carries an unknown value. */
+    private val invalidPolicyWarned = AtomicBoolean(false)
 
     /**
      * The default MiniMax endpoint.
@@ -657,6 +662,8 @@ see the [LLM configuration documentation]($${path}).
      * and again in [getOrCreate] on every chat call.
      *
      * @return The created model, or null if not configured or creation fails.
+     * @throws IllegalArgumentException when `llm.provider` is set but unusable, or
+     *         when multiple providers are configured under the `error` policy.
      */
     fun getOrCreateOrNull(conf: ImmutableConfig): BrowserChatModel? {
         val selection = resolveSelection(conf, parseDenyList(conf))
@@ -865,7 +872,38 @@ see the [LLM configuration documentation]($${path}).
      * empty key report as configured while another provider did the routing.
      */
     private fun isModelConfigured0(conf: ImmutableConfig): Boolean {
-        return resolveSelection(conf, parseDenyList(conf)) != null
+        return try {
+            resolveSelection(conf, parseDenyList(conf)) != null
+        } catch (e: IllegalArgumentException) {
+            throttlingLogger.warn("Invalid LLM provider configuration: {}", e.message)
+            false
+        }
+    }
+
+    /** The effective value of [LLM_PROVIDER_MULTI_KEY_POLICY], normalized to a known value. */
+    fun multiKeyPolicy(conf: ImmutableConfig): String {
+        val raw = conf[LLM_PROVIDER_MULTI_KEY_POLICY]?.trim()?.lowercase() ?: return MULTI_KEY_POLICY_PRIORITY
+        return when (raw) {
+            MULTI_KEY_POLICY_PRIORITY, MULTI_KEY_POLICY_ERROR -> raw
+            "auto" -> MULTI_KEY_POLICY_PRIORITY
+            else -> {
+                if (invalidPolicyWarned.compareAndSet(false, true)) {
+                    logger.warn(
+                        "Unknown {}='{}' (expected '{}' or '{}'); using '{}'",
+                        LLM_PROVIDER_MULTI_KEY_POLICY, raw,
+                        MULTI_KEY_POLICY_PRIORITY, MULTI_KEY_POLICY_ERROR, MULTI_KEY_POLICY_PRIORITY
+                    )
+                }
+                MULTI_KEY_POLICY_PRIORITY
+            }
+        }
+    }
+
+    /** Where [keyName] is configured, for diagnostics in error messages. */
+    private fun apiKeySource(keyName: String): String = when {
+        !System.getProperty(keyName).isNullOrBlank() -> "system_property"
+        !System.getenv(keyName).isNullOrBlank() -> "env"
+        else -> "configuration"
     }
 
     /** A provider together with one of the configuration keys that can supply its API key. */
@@ -875,16 +913,20 @@ see the [LLM configuration documentation]($${path}).
      * Resolve the effective provider selection for [conf].
      *
      * Precedence — first match wins:
-     * 1. `llm.provider` (explicit), when it names a provider with a usable API key
+     * 1. `llm.provider` (explicit), which must name a provider with a usable API key;
+     *    an explicit selection that cannot be used fails instead of falling back
      * 2. Providers in registry order (registered first, then built-in), by usable
      *    API key presence
      * 3. Provider aliases (`KIMI_API_KEY` → moonshot, ...) in registry order
      *
-     * Providers on the deny list never win.  A denied or key-less `llm.provider`
-     * logs a warning and falls back to auto-detection instead of failing a
-     * configuration that used to work.
+     * Providers on the deny list never win.  When more than one provider is
+     * configured without an explicit `llm.provider`, `llm.provider.multi-key-policy`
+     * decides between using the first one (`priority`, the default) and failing
+     * with an actionable error (`error`).
      *
      * @return The selection, or `null` when nothing usable is configured.
+     * @throws IllegalArgumentException when `llm.provider` is set but unusable, or
+     *         when multiple providers are configured under the `error` policy.
      */
     private fun resolveSelection(conf: ImmutableConfig, denyList: Set<String>): ProviderSelection? {
         val registry = getRegistry(conf)
@@ -905,8 +947,27 @@ see the [LLM configuration documentation]($${path}).
 
         resolveExplicitSelection(conf, allProviders, configured, denyList)?.let { return it }
 
-        val winner = configured.firstOrNull { it.config.providerName !in denyList } ?: return null
+        val available = configured.filter { it.config.providerName !in denyList }
+        if (available.isEmpty()) return null
 
+        val policy = multiKeyPolicy(conf)
+        val providerNames = available.map { it.config.providerName }.distinct()
+        if (policy == MULTI_KEY_POLICY_ERROR && providerNames.size > 1) {
+            val configuredProviders = available
+                .groupBy { it.config.providerName }
+                .entries
+                .joinToString(", ") { (provider, entries) ->
+                    val keys = entries.joinToString("/") { "${it.apiKeyName} (${apiKeySource(it.apiKeyName)})" }
+                    "$provider: $keys"
+                }
+            throw IllegalArgumentException(
+                "Multiple LLM providers are configured: $configuredProviders. " +
+                        "Set $LLM_PROVIDER=<provider> to choose one explicitly, or set " +
+                        "$LLM_PROVIDER_MULTI_KEY_POLICY=$MULTI_KEY_POLICY_PRIORITY to use automatic selection."
+            )
+        }
+
+        val winner = available.first()
         return ProviderSelection(
             provider = winner.config.providerName,
             modelName = conf[winner.config.modelNameKey]?.takeIf { it.isNotBlank() }
@@ -928,7 +989,10 @@ see the [LLM configuration documentation]($${path}).
      * `llm.provider` + `llm.name` + `llm.apiKey` form is honored and treated as
      * OpenAI-compatible.
      *
-     * @return The selection, or `null` to let auto-detection decide.
+     * `llm.provider=auto` explicitly opts back into automatic selection.
+     *
+     * @return The selection, or `null` for auto-detection (unset or `auto`).
+     * @throws IllegalArgumentException when `llm.provider` is set but cannot be satisfied.
      */
     private fun resolveExplicitSelection(
         conf: ImmutableConfig,
@@ -936,15 +1000,18 @@ see the [LLM configuration documentation]($${path}).
         configured: List<ProviderCandidate>,
         denyList: Set<String>,
     ): ProviderSelection? {
-        val requested = conf[LLM_PROVIDER]?.takeIf { it.isNotBlank() } ?: return null
-        val canonical = resolveCanonicalProviderName(requested, conf) ?: requested.lowercase().trim()
+        val requested = conf[LLM_PROVIDER]?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        if (requested.equals("auto", ignoreCase = true)) {
+            return null
+        }
+        val canonical = resolveCanonicalProviderName(requested, conf) ?: requested.lowercase()
+        val effectiveDocumentPath = conf[LLM_DOCUMENT_PATH] ?: documentPath
 
         if (canonical in denyList) {
-            logger.warn(
-                "{} is set to '{}' which is on the deny list ({}); falling back to auto-detection",
-                LLM_PROVIDER, requested, LLM_PROVIDER_DENY_LIST
+            throw IllegalArgumentException(
+                "$LLM_PROVIDER='$requested' is on $LLM_PROVIDER_DENY_LIST; " +
+                        "remove it from the deny list or unset $LLM_PROVIDER — see $effectiveDocumentPath"
             )
-            return null
         }
 
         val config = allProviders.find { it.providerName.equals(canonical, ignoreCase = true) }
@@ -953,23 +1020,19 @@ see the [LLM configuration documentation]($${path}).
         val keyNames = if (config != null) listOf(config.apiKeyName, LLM_API_KEY) else listOf(LLM_API_KEY)
         val apiKeyName = keyNames.firstOrNull { conf.usableApiKey(it) != null }
         if (apiKeyName == null) {
-            logger.warn(
-                "{} is set to '{}' but no usable API key is configured for it ({}); " +
-                        "falling back to auto-detection",
-                LLM_PROVIDER, requested, keyNames.joinToString(", ")
+            throw IllegalArgumentException(
+                "$LLM_PROVIDER='$requested' has no usable API key; set " +
+                        keyNames.joinToString(" or ") + " or unset $LLM_PROVIDER — see $effectiveDocumentPath"
             )
-            return null
         }
 
         val modelName = conf[LLM_NAME]?.takeIf { it.isNotBlank() }
             ?: config?.let { conf[it.modelNameKey]?.takeIf { v -> v.isNotBlank() } ?: it.defaultModel }
         if (modelName == null) {
-            logger.warn(
-                "{} is set to '{}' but {} is not set and the provider is unknown; " +
-                        "falling back to auto-detection",
-                LLM_PROVIDER, requested, LLM_NAME
+            throw IllegalArgumentException(
+                "$LLM_PROVIDER='$requested' is an unknown provider and $LLM_NAME is not set; " +
+                        "set $LLM_NAME (together with $LLM_API_KEY) or choose a known provider — see $effectiveDocumentPath"
             )
-            return null
         }
 
         return ProviderSelection(
@@ -1036,15 +1099,17 @@ see the [LLM configuration documentation]($${path}).
             if (selection.explicit) LLM_PROVIDER else "auto-detection"
         )
 
-        if (selection.otherConfiguredApiKeyNames.isNotEmpty()) {
+        if (!selection.explicit && selection.otherConfiguredApiKeyNames.isNotEmpty()) {
             logger.warn(
-                "Multiple LLM providers are configured; the first key in the built-in priority list wins | " +
-                        "using={} ({}); ignored={} | set {} to choose explicitly, or add the unused " +
-                        "provider to {}",
+                "Multiple LLM providers are configured; using={} ({}), ignoring={} | " +
+                        "set {} to choose explicitly, set {}={} to fail instead, or add the " +
+                        "unused provider to {}",
                 selection.provider,
                 selection.apiKeyName,
                 selection.otherConfiguredApiKeyNames.joinToString(", "),
                 LLM_PROVIDER,
+                LLM_PROVIDER_MULTI_KEY_POLICY,
+                MULTI_KEY_POLICY_ERROR,
                 LLM_PROVIDER_DENY_LIST
             )
         }

@@ -31,6 +31,11 @@ class ChatModelFactoryTest {
         ChatModelFactory.resetProviders()
         // Clear any override path
         System.clearProperty("llm.provider.config.path")
+        System.clearProperty("llm.provider.multi-key-policy")
+        System.clearProperty("llm.provider")
+        System.clearProperty("llm.name")
+        System.clearProperty("llm.apiKey")
+        System.clearProperty("llm.provider.deny.list")
     }
 
     // ---------------------------------------------------------------------------
@@ -1678,12 +1683,43 @@ class ChatModelFactoryTest {
     }
 
     @Test
-    @DisplayName("A denied llm.provider should fall back to auto-detection")
-    fun deniedExplicitProviderShouldFallBackToAutoDetection() {
+    @DisplayName("A denied llm.provider should fail instead of falling back to auto-detection")
+    fun deniedExplicitProviderShouldFail() {
         val conf = isolatedConfig("DEEPSEEK_API_KEY").apply {
             set("DEEPSEEK_API_KEY", "test-deepseek-key-12345")
             set("llm.provider", "openai")
             set("llm.provider.deny.list", "openai")
+        }
+
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            ChatModelFactory.describeActiveProvider(conf)
+        }
+        assertTrue(error.message!!.contains("llm.provider"), error.message)
+        assertTrue(error.message!!.contains("deny list"), error.message)
+    }
+
+    @Test
+    @DisplayName("llm.provider without a key should fail instead of falling back to auto-detection")
+    fun explicitProviderWithoutKeyShouldFail() {
+        val conf = isolatedConfig("DEEPSEEK_API_KEY", "OPENAI_API_KEY").apply {
+            set("DEEPSEEK_API_KEY", "test-deepseek-key-12345")
+            set("llm.provider", "openai")
+        }
+
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            ChatModelFactory.describeActiveProvider(conf)
+        }
+        assertTrue(error.message!!.contains("OPENAI_API_KEY"), error.message)
+        assertTrue(error.message!!.contains("unset llm.provider"), error.message)
+    }
+
+    @Test
+    @DisplayName("llm.provider=auto should opt back into auto-detection")
+    fun explicitProviderAutoShouldUseAutoDetection() {
+        val conf = isolatedConfig("DEEPSEEK_API_KEY", "OPENAI_API_KEY").apply {
+            set("DEEPSEEK_API_KEY", "test-deepseek-key-12345")
+            set("OPENAI_API_KEY", "test-openai-key-12345")
+            set("llm.provider", "auto")
         }
 
         val selection = ChatModelFactory.describeActiveProvider(conf)
@@ -1694,18 +1730,44 @@ class ChatModelFactoryTest {
     }
 
     @Test
-    @DisplayName("llm.provider without a key should fall back to auto-detection")
-    fun explicitProviderWithoutKeyShouldFallBackToAutoDetection() {
+    @DisplayName("multi-key policy error should reject ambiguous provider selection with actionable details")
+    fun multiKeyPolicyErrorShouldRejectAmbiguousSelection() {
         val conf = isolatedConfig("DEEPSEEK_API_KEY", "OPENAI_API_KEY").apply {
             set("DEEPSEEK_API_KEY", "test-deepseek-key-12345")
+            set("OPENAI_API_KEY", "test-openai-key-12345")
+            set("llm.provider.multi-key-policy", "error")
+        }
+
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            ChatModelFactory.describeActiveProvider(conf)
+        }
+        val message = error.message!!
+        assertTrue(message.contains("DEEPSEEK_API_KEY"), message)
+        assertTrue(message.contains("OPENAI_API_KEY"), message)
+        assertTrue(message.contains("llm.provider=<provider>"), message)
+        assertTrue(message.contains("llm.provider.multi-key-policy=priority"), message)
+        assertFalse(
+            ChatModelFactory.isModelConfigured(conf, verbose = false),
+            "isModelConfigured must report not configured instead of throwing"
+        )
+    }
+
+    @Test
+    @DisplayName("multi-key policy error should accept an explicit llm.provider")
+    fun multiKeyPolicyErrorShouldAcceptExplicitProvider() {
+        val conf = isolatedConfig("DEEPSEEK_API_KEY", "OPENAI_API_KEY").apply {
+            set("DEEPSEEK_API_KEY", "test-deepseek-key-12345")
+            set("OPENAI_API_KEY", "test-openai-key-12345")
             set("llm.provider", "openai")
+            set("llm.provider.multi-key-policy", "error")
         }
 
         val selection = ChatModelFactory.describeActiveProvider(conf)
 
         assertNotNull(selection)
-        assertEquals("deepseek", selection!!.provider)
-        assertFalse(selection.explicit)
+        assertEquals("openai", selection!!.provider)
+        assertEquals("OPENAI_API_KEY", selection.apiKeyName)
+        assertTrue(selection.explicit)
     }
 
     @Test

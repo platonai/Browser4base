@@ -381,6 +381,16 @@ public interface CapabilityTypes {
      */
     String LLM_PROVIDER_DENY_LIST = "llm.provider.deny.list";
     /**
+     * Behavior when more than one provider has a usable API key and
+     * {@link #LLM_PROVIDER} is not set.
+     *
+     * <ul>
+     *   <li>{@code priority} (default): the first provider in the registry order is used</li>
+     *   <li>{@code error}: fail with a clear message listing the configured providers</li>
+     * </ul>
+     */
+    String LLM_PROVIDER_MULTI_KEY_POLICY = "llm.provider.multi-key-policy";
+    /**
      * Override the URL pointing to LLM configuration documentation.
      * Default: https://github.com/platonai/Browser4base/blob/main/docs/config/llm/llm-config.md
      */
