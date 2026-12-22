@@ -16,6 +16,7 @@ import org.slf4j.LoggerFactory
 import java.io.BufferedReader
 import java.io.IOException
 import java.io.InputStreamReader
+import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.channels.FileLockInterruptionException
 import java.nio.channels.OverlappingFileLockException
@@ -27,6 +28,8 @@ import java.nio.file.attribute.PosixFilePermission
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import java.util.regex.Pattern
 import kotlin.io.path.notExists
 
@@ -52,6 +55,12 @@ class ChromeLauncher @JvmOverloads constructor(
 
         private val DEVTOOLS_LISTENING_LINE_PATTERN = Pattern.compile("^DevTools listening on (ws://.+:(\\d+)/.+)$")
 
+        /**
+         * When a delegated launch exits its spawned child, keep polling the profile's published
+         * CDP endpoint for this long before declaring the attempt failed.
+         */
+        internal const val DELEGATED_ENDPOINT_GRACE_MILLIS = 5_000L
+
         internal fun normalizeCommandText(text: String): String {
             return text.trim().replace("\\", "/")
         }
@@ -66,8 +75,35 @@ class ChromeLauncher @JvmOverloads constructor(
             }
 
             val normalizedCmd = normalizeCommandText(cmdLine)
-            val normalizedPath = normalizeCommandText(userDataDir)
-            return normalizedCmd.contains(normalizedPath, ignoreCase = ignoreCase)
+            val normalizedPath = normalizeCommandText(userDataDir).trimEnd('/')
+            if (normalizedPath.isBlank()) {
+                return false
+            }
+
+            // Match on path boundaries: ".../cx.001" must not match ".../cx.0011", and
+            // ".../PULSAR_CHROME" must not match ".../PULSAR_CHROME_OLD".
+            var fromIndex = 0
+            while (true) {
+                val index = normalizedCmd.indexOf(normalizedPath, fromIndex, ignoreCase)
+                if (index < 0) {
+                    return false
+                }
+                val beforeOk = index == 0 || isPathBoundaryBefore(normalizedCmd[index - 1])
+                val end = index + normalizedPath.length
+                val afterOk = end == normalizedCmd.length || isPathBoundaryAfter(normalizedCmd[end])
+                if (beforeOk && afterOk) {
+                    return true
+                }
+                fromIndex = index + 1
+            }
+        }
+
+        private fun isPathBoundaryBefore(c: Char): Boolean {
+            return c.isWhitespace() || c == '"' || c == '\'' || c == '=' || c == '('
+        }
+
+        private fun isPathBoundaryAfter(c: Char): Boolean {
+            return c.isWhitespace() || c == '"' || c == '\'' || c == '/' || c == ',' || c == ';'
         }
 
         internal fun parseProcessListingLine(line: String): Pair<Long, String>? {
@@ -325,22 +361,25 @@ class ChromeLauncher @JvmOverloads constructor(
         options: ChromeOptions
     ): RemoteChrome {
         return browserFileSystem.withUserDataDirLock {
+            // A launcher may be closed and then launched again; the close guard is one-shot.
+            closed.set(false)
+
             // Apply the extra Chrome arguments configured in the config file
             // (e.g. browser.launch.chrome.args in application.properties), so they
             // take effect for every launch path, including direct ChromeLauncher usage.
             applyConfiguredArguments(options)
 
+            // Reuse a healthy browser already serving this profile before any zombie cleanup:
+            // a live browser that published a responsive CDP endpoint is never a zombie.
+            val existingPort = checkExistingChromeProcess()
+            if (existingPort > 0) {
+                logger.info("Reusing existing Chrome process on port: {} for userDataDir: {}", existingPort, userDataDir)
+                return@withUserDataDirLock chromeService(existingPort)
+            }
+
             // Destroy zombie Chrome processes associated with the user data directory if any
             if (chromeDestroyer.isZombie()) {
                 chromeDestroyer.destroyForcibly()
-            }
-
-            // Check if there's already an active Chrome process using this userDataDir
-            val existingPort = checkExistingChromeProcess()
-            if (existingPort > 0) {
-                logger.info("Found existing Chrome process on port: {} for userDataDir: {}", existingPort, userDataDir)
-                // logger.info("Reusing existing Chrome process feature is disabled temporarily")
-                return@withUserDataDirLock chromeService(existingPort)
             }
 
             // Attempt to prepare the user data directory
@@ -358,9 +397,29 @@ class ChromeLauncher @JvmOverloads constructor(
                     break
                 } catch (e: ChromeLaunchException) {
                     lastException = e
+                    if (!isActive) {
+                        throw e
+                    }
+                    // A delegated launch may have handed startup to a browser that is already
+                    // answering CDP on the profile endpoint: adopt it instead of killing it.
+                    val adopted = findHealthyPublishedEndpoint()
+                    if (adopted != null) {
+                        logger.info(
+                            "Adopting CDP endpoint published on port {} after failed launch attempt for {}",
+                            adopted.port, userDataDir
+                        )
+                        port = adoptExistingEndpoint(adopted)
+                        lastException = null
+                        break
+                    }
                     // If the profile is locked, wait for the previous process to exit
                     if (i < ChromeDefaults.LAUNCH_RETRY_COUNT) {
-                        chromeDestroyer.killProcess()
+                        // Never kill a browser that answers CDP on this profile's endpoint, and
+                        // never kill a delegated launch whose child exited cleanly to hand off
+                        // startup to a browser that may still be coming up.
+                        if (!e.delegatedStart) {
+                            chromeDestroyer.killProcess(skipHealthyEndpoint = true)
+                        }
 
                         try {
                             Thread.sleep(ChromeDefaults.LAUNCH_RETRY_INTERVAL_MS)
@@ -373,6 +432,7 @@ class ChromeLauncher @JvmOverloads constructor(
             }
 
             if (port == 0) {
+                logChromeFailedToStart()
                 throw lastException
                     ?: ChromeLaunchException("Failed to launch chrome with unknown port")
             }
@@ -452,11 +512,23 @@ class ChromeLauncher @JvmOverloads constructor(
     fun stop() {
         val p = process
         this.process = null
+        if (p == null) {
+            // This launcher reused/attached to an existing browser: it does not own that
+            // browser's process markers or temporary context directories.
+            unregisterShutdownHookIfRegistered()
+            return
+        }
+        if (!p.isAlive && findHealthyPublishedEndpoint() != null) {
+            // A delegated browser is still serving this profile even though the spawned child
+            // already exited: do not wipe the live browser's markers/context.
+            unregisterShutdownHookIfRegistered()
+            return
+        }
         try {
-            if (p != null && p.isAlive) {
+            if (p.isAlive) {
                 chromeDestroyer.destroyGracefully(p, shutdownWaitTime = ChromeDefaults.GRACEFUL_DESTROY_WAIT_TIME)
                 if (p.isAlive) {
-                    destroyForcibly()
+                    chromeDestroyer.destroyForcibly(p.pid())
                 }
             }
         } catch (t: Throwable) {
@@ -527,7 +599,9 @@ class ChromeLauncher @JvmOverloads constructor(
     @Synchronized
     private fun launchChromeProcess(chromeBinary: Path, userDataDir: Path, chromeOptions: ChromeOptions): Int {
         if (!isActive) {
-            return 0
+            throw ChromeLaunchException(
+                "Chrome launch aborted: launcher context is inactive or thread interrupted | $userDataDir"
+            )
         }
 
         check(process == null) { "Chrome process has already been started" }
@@ -589,51 +663,93 @@ class ChromeLauncher @JvmOverloads constructor(
 
             port
         } catch (e: ChromeLaunchException) {
-            stop()
+            abortLaunchAttempt()
             throw e
         } catch (e: IllegalStateException) {
-            stop()
+            abortLaunchAttempt()
             throw ChromeLaunchException("IllegalStateException while trying to launch chrome", e)
         } catch (e: IOException) {
-            stop()
+            abortLaunchAttempt()
             throw ChromeLaunchException("IOException while trying to start chrome", e)
         } catch (e: Exception) {
-            // Close the process if failed to start, it throws nothing by design.
-            stop()
+            abortLaunchAttempt()
             throw e
         }
     }
 
     /**
-     * Checks if there's an existing Chrome process using the port specified in the port file.
-     * This method provides robust port file management by validating both the port and process status.
+     * Abort a single launch attempt.
      *
-     * @return The port number if an existing Chrome process is found, 0 otherwise.
+     * Only the process handle spawned by this attempt is destroyed. Process markers and temporary
+     * context directories are preserved: a delegated browser — or another session's browser — may
+     * still own this profile.
      */
-    private fun checkExistingChromeProcess(): Int {
-        return try {
-            val port = browserFileSystem.readPositivePort() ?: return 0
+    private fun abortLaunchAttempt() {
+        val p = process
+        process = null
+        try {
+            if (p != null && p.isAlive) {
+                runCatching { p.inputStream.close() }
+                p.destroyForcibly()
+            }
+        } catch (t: Throwable) {
+            warnForClose(this, t)
+        } finally {
+            unregisterShutdownHookIfRegistered()
+        }
+    }
 
-            // Verify that the port is actually in use and the process is alive
-            if (isPortInUse(port) && isProcessAlive()) {
-                logger.info("Found valid existing Chrome process on port: {}", port)
-                // Read and log CDP URL if available
-                val cdpUrl = readCdpUrl()
+    /**
+     * Checks if there's an existing healthy CDP endpoint for this profile.
+     *
+     * The reuse gate keys on "endpoint reachable and answering CDP" — either the endpoint
+     * published in `<userDataDir>/DevToolsActivePort` or the recorded port file — not on the
+     * recorded PID being alive, which is dead for a delegated launch.
+     *
+     * @return The port number if a healthy existing browser is found, 0 otherwise.
+     */
+    @Synchronized
+    internal fun checkExistingChromeProcess(): Int {
+        return try {
+            val endpoint = findHealthyPublishedEndpoint()
+            if (endpoint != null) {
+                logger.info("Found valid existing Chrome process on port: {}", endpoint.port)
+                val cdpUrl = endpoint.browserWebSocketUrl ?: readCdpUrl()
                 if (cdpUrl != null) {
                     logger.info("Reusing existing Chrome process, CDP URL: {}", cdpUrl)
                 } else {
-                    logger.info("Reusing existing Chrome process, CDP URL file not found (port: {})", port)
+                    logger.info("Reusing existing Chrome process, CDP URL file not found (port: {})", endpoint.port)
                 }
+                return adoptExistingEndpoint(endpoint)
+            }
 
-                port
-            } else {
-                logger.warn("Found port file but process is not alive, cleaning up invalid state")
+            val hasPortFile = browserFileSystem.readPort() != null
+            val hasActivePortFile = Files.exists(
+                userDataDir.resolve(CdpEndpointProbe.DEVTOOLS_ACTIVE_PORT_FILE_NAME)
+            )
+            if (hasPortFile || hasActivePortFile) {
+                logger.warn("Found process markers for {} but no healthy CDP endpoint is answering, cleaning up invalid state", userDataDir)
                 cleanupInvalidPortFile()
             }
+            0
         } catch (e: Exception) {
             logger.warn("Failed to read existing port file: {}, cleaning up", e.message)
-            cleanupInvalidPortFile()
+            runCatching { cleanupInvalidPortFile() }
+            0
         }
+    }
+
+    /**
+     * Discover a healthy CDP endpoint published for this profile, without touching markers.
+     */
+    internal fun findHealthyPublishedEndpoint(): CdpEndpointProbe.PublishedEndpoint? {
+        return CdpEndpointProbe.findHealthyEndpoint(userDataDir, browserFileSystem.portPath)
+    }
+
+    private fun adoptExistingEndpoint(endpoint: CdpEndpointProbe.PublishedEndpoint): Int {
+        endpoint.browserWebSocketUrl?.let { browserFileSystem.writeCdpUrl(it) }
+        browserFileSystem.writePort(endpoint.port)
+        return endpoint.port
     }
 
     /**
@@ -653,7 +769,8 @@ class ChromeLauncher @JvmOverloads constructor(
      */
     fun isPortInUse(port: Int): Boolean {
         return try {
-            Socket("localhost", port).use {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress("127.0.0.1", port), 500)
                 true // Successfully connected, port is in use
             }
         } catch (_: Exception) {
@@ -699,77 +816,163 @@ class ChromeLauncher @JvmOverloads constructor(
      */
     @Throws(ChromeLaunchException::class)
     private fun waitForDevToolsServer(process: Process): Int {
-        var port = 0
-        var cdpUrl: String?
+        val foundPort = AtomicInteger(0)
+        val foundCdpUrl = AtomicReference<String?>(null)
         val processOutput = StringBuilder()
-        val charset = if (SystemUtils.IS_OS_WINDOWS) Charset.forName("GBK") else Charsets.UTF_8
+        val outputLock = Any()
+        val readerStopped = AtomicBoolean(false)
+        val charset = Charsets.UTF_8
         val readLineThread = Thread {
-            BufferedReader(InputStreamReader(process.inputStream, charset)).use { reader ->
-                // Wait for DevTools listening line and extract port number and CDP URL.
-                var line: String? = reader.readLine()
-                while (process.isAlive && line != null) {
-                    if (line.isNotBlank()) {
+            try {
+                BufferedReader(InputStreamReader(process.inputStream, charset)).use { reader ->
+                    // Read until EOF, not just while the child process is alive: a buffered
+                    // "DevTools listening on ..." line may arrive after the child exits.
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (readerStopped.get()) {
+                            break
+                        }
+                        if (line.isBlank()) {
+                            continue
+                        }
                         // If chrome launched successfully, the output is like the following:
                         // 2025-09-16 23:16:03.247  INFO [Thread-2] a.p.p.b.d.c.ChromeLauncher - [output] - DevTools listening on ws://127.0.0.1:50658/devtools/browser/ab3ec7cd-f800-4cc7-9ea1-7d3563e30d7c
                         logger.info("[output] - $line")
                         val matcher = DEVTOOLS_LISTENING_LINE_PATTERN.matcher(line)
                         if (matcher.find() && matcher.groupCount() >= 2) {
-                            cdpUrl = matcher.group(1) // Full WebSocket URL
-                            port = matcher.group(2).toInt() // Port number
+                            val url = matcher.group(1) // Full WebSocket URL
+                            val port = matcher.group(2).toInt() // Port number
+                            foundCdpUrl.set(url)
+                            foundPort.compareAndSet(0, port)
 
                             // Save CDP URL to file
                             try {
-                                browserFileSystem.writeCdpUrl(cdpUrl)
-                                logger.info("CDP WebSocket URL saved: {}", cdpUrl)
+                                browserFileSystem.writeCdpUrl(url)
+                                logger.info("CDP WebSocket URL saved: {}", url)
                             } catch (e: Exception) {
                                 logger.warn("Failed to write CDP URL to file: {}", e.message)
                             }
 
                             break
                         }
-                        processOutput.appendLine(line)
+                        synchronized(outputLock) {
+                            processOutput.appendLine(line)
+                        }
                     }
-
-                    line = reader.readLine()
                 }
+            } catch (_: IOException) {
+                // Stream closed while failing or stopping this attempt.
             }
         }
+        readLineThread.isDaemon = true
         readLineThread.start()
 
+        val deadlineNanos = System.nanoTime() + options.startupWaitTime.toNanos()
+        var postExitDeadlineNanos = 0L
         try {
-            readLineThread.join(options.startupWaitTime.toMillis())
-        } catch (e: InterruptedException) {
-            Thread.currentThread().interrupt()
-            logger.error("Interrupted while waiting for devtools server, close it", e)
-            close(readLineThread)
+            while (System.nanoTime() < deadlineNanos) {
+                if (foundPort.get() > 0) {
+                    break
+                }
+
+                // Readiness must not depend solely on the child's stdout: a delegated Chromium
+                // publishes DevToolsActivePort and keeps running after the spawned child exits.
+                val endpoint = findHealthyPublishedEndpoint()
+                if (endpoint != null) {
+                    foundPort.compareAndSet(0, endpoint.port)
+                    endpoint.browserWebSocketUrl?.let {
+                        foundCdpUrl.set(it)
+                        runCatching { browserFileSystem.writeCdpUrl(it) }
+                    }
+                    break
+                }
+
+                if (!process.isAlive) {
+                    val exitCode = runCatching { process.exitValue() }.getOrNull()
+                    if (exitCode != null && exitCode != 0) {
+                        // A genuine launch failure: fail fast instead of waiting for a delegated handoff.
+                        break
+                    }
+                    val now = System.nanoTime()
+                    if (postExitDeadlineNanos == 0L) {
+                        postExitDeadlineNanos = minOf(
+                            deadlineNanos,
+                            now + DELEGATED_ENDPOINT_GRACE_MILLIS * 1_000_000L
+                        )
+                    }
+                    if (now >= postExitDeadlineNanos) {
+                        break
+                    }
+                }
+
+                try {
+                    Thread.sleep(100)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    logger.error("Interrupted while waiting for devtools server, close it")
+                    break
+                }
+            }
         } finally {
-            persistLastProcessOutput(processOutput.toString())
+            val outputSnapshot = synchronized(outputLock) { processOutput.toString() }
+            persistLastProcessOutput(outputSnapshot)
+        }
+
+        var port = foundPort.get()
+        if (port == 0) {
+            // Last chance: the endpoint may have been published just before/at the deadline.
+            val endpoint = findHealthyPublishedEndpoint()
+            if (endpoint != null) {
+                endpoint.browserWebSocketUrl?.let { foundCdpUrl.set(it) }
+                port = endpoint.port
+            }
         }
 
         if (port == 0) {
-            close(readLineThread)
-            val output = processOutput.toString()
+            readerStopped.set(true)
+            closeReadThread(process, readLineThread)
+            val output = synchronized(outputLock) { processOutput.toString() }
             val isAlive = process.isAlive
-            val exitValue = if (!isAlive) process.exitValue() else "N/A"
-            val message = String.format(
-                "Failed to start chrome process. alive: %s, exit code: %s\n" +
-                        "Process output:>>>\n%s\n<<<", isAlive, exitValue, output
-            )
+            val exitValue = if (!isAlive) runCatching { process.exitValue() }.getOrNull() else null
+            val delegatedStart = !isAlive && exitValue == 0
+            val message = buildLaunchFailureMessage(isAlive, exitValue, output)
             logger.warn(message)
+            throw ChromeLaunchException("$message | $userDataDir", delegatedStart = delegatedStart)
+        }
 
-//            if (output.contains("Opening in existing browser session") || output.contains("正在现有的浏览器会话中打开")) {
-//                throw ChromeLaunchException("Chrome profile is locked by another process | $userDataDir")
-//            }
+        // Stop the reader from growing processOutput / logging once the endpoint is known.
+        readerStopped.set(true)
+        if (!process.isAlive) {
+            closeReadThread(process, readLineThread)
+        }
 
-            logChromeFailedToStart()
-
-            throw ChromeLaunchException("$message | $userDataDir")
+        val cdpUrl = foundCdpUrl.get()
+        if (!cdpUrl.isNullOrBlank()) {
+            runCatching { browserFileSystem.writeCdpUrl(cdpUrl) }
         }
 
         return port
     }
 
-    private fun close(thread: Thread) {
+    private fun buildLaunchFailureMessage(isAlive: Boolean, exitValue: Int?, output: String): String {
+        val exitText = exitValue?.toString() ?: "N/A"
+        val profileLocked = output.contains("Opening in existing browser session") ||
+            output.contains("正在现有的浏览器会话中打开")
+        val reason = when {
+            profileLocked -> "Chrome profile is locked by another process (existing browser session)"
+            !isAlive && exitValue == 0 ->
+                "Chrome process exited with code 0 but did not publish a reachable CDP endpoint"
+            else -> "Failed to start chrome process. alive: $isAlive, exit code: $exitText"
+        }
+        return "$reason\nProcess output:>>>\n$output\n<<<"
+    }
+
+    private fun closeReadThread(process: Process, thread: Thread) {
+        // Unblock a reader that may still be parked in readLine() and release the stream.
+        runCatching { process.inputStream.close() }
+        if (!thread.isAlive) {
+            return
+        }
         try {
             thread.join(options.threadWaitTime.toMillis())
         } catch (_: InterruptedException) {

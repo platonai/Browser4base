@@ -63,12 +63,22 @@ class ConcurrentStatefulDriverPool(
     @Throws(InterruptedException::class)
     @Synchronized
     fun poll(timeout: Long, unit: TimeUnit): WebDriver? {
-        val driver = _standbyDrivers.poll(timeout, unit)
-        if (driver is AbstractWebDriver) {
-            driver.startWork()
-            _workingDrivers.add(driver)
+        val deadline = System.nanoTime() + unit.toNanos(timeout)
+        while (true) {
+            val remaining = deadline - System.nanoTime()
+            val driver = _standbyDrivers.poll(maxOf(remaining, 0L), TimeUnit.NANOSECONDS) ?: return null
+            if (driver !is AbstractWebDriver) {
+                return driver
+            }
+            if (driver.startWork()) {
+                _workingDrivers.add(driver)
+                return driver
+            }
+            // Rejected: the standby entry was retired, quit or crashed in the meantime.
+            logger.warn("Rejecting non-recyclable standby driver #{} in state {} | closing it", driver.id, driver.status)
+            close(driver)
+            // Keep draining: even after the deadline there may be a valid driver queued behind.
         }
-        return driver
     }
 
     @Synchronized
@@ -80,7 +90,13 @@ class ConcurrentStatefulDriverPool(
             return
         }
 
-        driver.free()
+        if (!driver.free()) {
+            // Never resurrect a retired, quit or crashed driver: route it to close instead.
+            logger.warn("Rejecting non-recyclable driver #{} in state {} | closing it", driver.id, driver.status)
+            close(driver)
+            return
+        }
+
         _workingDrivers.remove(driver)
         _standbyDrivers.offer(driver)
     }

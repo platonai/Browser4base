@@ -54,6 +54,9 @@ class LoadingWebDriverPoolRetryCreateTest {
         whenever(browser.newDriver()).thenReturn(driver)
         whenever(browserManager.launch(any(), anyOrNull())).thenReturn(browser)
         whenever(driver.isRecyclable).thenReturn(true)
+        whenever(driver.free()).thenReturn(true)
+        whenever(driver.startWork()).thenReturn(true)
+        whenever(driver.status).thenReturn("READY")
     }
 
     @AfterEach

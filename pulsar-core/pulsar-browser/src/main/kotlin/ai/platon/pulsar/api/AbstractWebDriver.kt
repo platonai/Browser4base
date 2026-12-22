@@ -63,6 +63,12 @@ abstract class AbstractWebDriver(
      *   INIT -> WORKING (direct fast start) -> ...
      *   Any -> RETIRED (external decision) -> QUIT (eventual disposal)
      *
+     * Transitions are monotonic and atomic:
+     * - free()/startWork() refuse RETIRED/QUIT (and crashed) states instead of overwriting them.
+     * - retire() never downgrades QUIT; close() moves to QUIT, which is terminal.
+     * - A crash recorded by markCrashed() is sticky: pools must route such a driver to close,
+     *   not recycle it.
+     *
      * Cancellation vs retirement:
      * - cancel(): attempt to abort current activity but keep resources for reuse.
      * - retire(): schedule the driver for disposal; it should not accept new work.
@@ -175,6 +181,30 @@ abstract class AbstractWebDriver(
     /** True if underlying browser / protocol crashed. */
     val isCrashed get() = crashed.get()
 
+    /** Optional human-readable reason recorded by [markCrashed]. */
+    @Volatile
+    var crashReason: String? = null
+        private set
+
+    /**
+     * Record a browser/protocol crash for this driver.
+     *
+     * The crash flag is sticky: [free] and [startWork] refuse a crashed driver so pools close it
+     * instead of recycling it.
+     *
+     * @return true when the driver transitioned from healthy to crashed, false if it was already marked.
+     */
+    @JvmOverloads
+    fun markCrashed(reason: String? = null): Boolean {
+        if (!crashed.compareAndSet(false, true)) {
+            return false
+        }
+        if (!reason.isNullOrBlank()) {
+            crashReason = reason
+        }
+        return true
+    }
+
     /** Human-readable composite status string (e.g. WORKING,IDLE or READY,REUSED). */
     val status: String get() = readableState
 
@@ -244,36 +274,67 @@ abstract class AbstractWebDriver(
     override val data: MutableMap<String, Any?> = mutableMapOf()
 
     /**
-     * Transition to READY (available for assignment). Resets cancellation/crash flags.
-     * Must only be called after INIT or WORKING states.
+     * Transition to READY (available for assignment).
+     *
+     * Only INIT, READY and WORKING can transition to READY; RETIRED, QUIT and crashed drivers
+     * are refused. Clears cancellation on success, never clears a crash flag.
+     *
+     * @return true when the driver is now READY, false when the transition was refused.
      */
-    fun free() {
-        canceled.set(false)
-        crashed.set(false)
-        @Suppress("UNUSED_EXPRESSION")
-        if (!isInit && !isWorking) {
-            // Intentional no-op
-            Unit
+    fun free(): Boolean {
+        if (crashed.get()) {
+            return false
         }
-        state.set(State.READY)
+        if (!transitionIfAllowed(State.READY, State.INIT, State.READY, State.WORKING)) {
+            return false
+        }
+        canceled.set(false)
+        return true
     }
 
     /**
-     * Transition to WORKING (exclusive usage). Resets cancellation/crash flags.
+     * Transition to WORKING (exclusive usage).
+     *
+     * Only INIT and READY can transition to WORKING; WORKING, RETIRED, QUIT and crashed drivers
+     * are refused. Clears cancellation on success, never clears a crash flag.
+     *
+     * @return true when the driver is now WORKING, false when the transition was refused.
      */
-    fun startWork() {
-        canceled.set(false)
-        crashed.set(false)
-        @Suppress("UNUSED_EXPRESSION")
-        if (!isInit && !isReady) {
-            // Intentional no-op
-            Unit
+    fun startWork(): Boolean {
+        if (crashed.get()) {
+            return false
         }
-        state.set(State.WORKING)
+        if (!transitionIfAllowed(State.WORKING, State.INIT, State.READY)) {
+            return false
+        }
+        canceled.set(false)
+        return true
     }
 
-    /** Mark for disposal after current task. */
-    fun retire() = state.set(State.RETIRED)
+    /** Mark for disposal after current task. QUIT is terminal and is never downgraded. */
+    fun retire() {
+        while (true) {
+            val current = state.get()
+            if (current == State.RETIRED || current == State.QUIT) {
+                return
+            }
+            if (state.compareAndSet(current, State.RETIRED)) {
+                return
+            }
+        }
+    }
+
+    private fun transitionIfAllowed(target: State, vararg allowed: State): Boolean {
+        while (true) {
+            val current = state.get()
+            if (current !in allowed) {
+                return false
+            }
+            if (state.compareAndSet(current, target)) {
+                return true
+            }
+        }
+    }
 
     /** Request cooperative cancellation of current task (best-effort). */
     fun cancel() {
@@ -700,8 +761,11 @@ abstract class AbstractWebDriver(
     }
 
     override fun close() {
-        if (isQuit) return
-        state.set(State.QUIT)
+        while (true) {
+            val current = state.get()
+            if (current == State.QUIT) return
+            if (state.compareAndSet(current, State.QUIT)) return
+        }
         // stop() is intentionally skipped here. close() has destroy semantics —
         // tearing down the WebSocket immediately without a preceding
         // navigate(about:blank) round-trip. The old behaviour blocked on
@@ -749,8 +813,14 @@ abstract class AbstractWebDriver(
             return CheckState(ResourceStatus.SC_SERVICE_UNAVAILABLE, "WebDriver is quit")
         }
 
+        if (isRetired) {
+            return CheckState(ResourceStatus.SC_SERVICE_UNAVAILABLE, "WebDriver is retired")
+        }
+
         if (isCrashed) {
-            return CheckState(ResourceStatus.SC_SERVICE_UNAVAILABLE, "WebDriver is crashed")
+            val reason = crashReason?.takeIf { it.isNotBlank() }
+            val message = if (reason != null) "WebDriver is crashed - $reason" else "WebDriver is crashed"
+            return CheckState(ResourceStatus.SC_SERVICE_UNAVAILABLE, message)
         }
 
         if (!isOpen) {

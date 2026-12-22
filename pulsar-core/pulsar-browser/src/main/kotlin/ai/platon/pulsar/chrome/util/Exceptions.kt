@@ -16,8 +16,15 @@ open class ChromeDriverException(
 /**
  * Thrown when failed to launch Chrome.
  * This is a fatal exception and the browser should be closed.
+ *
+ * @property delegatedStart true when the spawned child exited cleanly (code 0) and a delegated
+ * browser may still be starting up on the profile; retries must not kill such a browser.
  * */
-open class ChromeLaunchException(message: String, cause: Throwable? = null): ChromeDriverException(message, cause)
+open class ChromeLaunchException @JvmOverloads constructor(
+    message: String,
+    cause: Throwable? = null,
+    val delegatedStart: Boolean = false
+): ChromeDriverException(message, cause)
 
 open class ChromeProtocolException(
     message: String,

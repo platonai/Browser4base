@@ -386,6 +386,14 @@ open class FeaturedDocument @JvmOverloads constructor(
     fun select(query: String, offset: Int = 1, limit: Int = Int.MAX_VALUE) = document.select2(query, offset, limit)
 
     /**
+     * Safe variant of [select] that never throws on a malformed query and degrades
+     * per top-level comma-separated branch. See [PowerSelector.selectSafely].
+     */
+    @JvmOverloads
+    fun selectSafely(query: String, offset: Int = 1, limit: Int = Int.MAX_VALUE) =
+        document.selectSafely(query, offset, limit)
+
+    /**
      * Find elements that match the CSS query. Matched elements
      * may include the document, or any of its children.
      *

@@ -1,15 +1,19 @@
 package ai.platon.pulsar.chrome.manage
 
 import ai.platon.pulsar.chrome.ChromeDestroyer
+import ai.platon.pulsar.chrome.CdpEndpointProbe
 import ai.platon.pulsar.common.browser.BrowserFiles.CDP_URL_FILE_NAME
 import ai.platon.pulsar.common.browser.BrowserFiles.PID_FILE_NAME
 import ai.platon.pulsar.common.browser.BrowserFiles.PORT_FILE_NAME
 import org.apache.commons.lang3.SystemUtils
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -137,6 +141,83 @@ class ChromeDestroyerTest {
             destroyForciblyProcessIfAlive(process)
             tempDir.toFile().deleteRecursively()
         }
+    }
+
+    @Test
+    fun testIsZombieReturnsFalseWhenHealthyCdpEndpointPublished() {
+        val tempDir = Files.createTempDirectory("chrome-destroyer-healthy-test-")
+        val userDataDir = tempDir.resolve("profile")
+        Files.createDirectories(userDataDir)
+        val (port, server) = startFakeCdpServer()
+        try {
+            Files.writeString(
+                userDataDir.resolve(CdpEndpointProbe.DEVTOOLS_ACTIVE_PORT_FILE_NAME),
+                "$port\n/devtools/browser/test-browser\n"
+            )
+            Files.writeString(
+                userDataDir.resolveSibling("$PID_FILE_NAME.bak"),
+                "999999",
+                StandardOpenOption.CREATE,
+                StandardOpenOption.TRUNCATE_EXISTING
+            )
+
+            val destroyer = ChromeDestroyer(userDataDir)
+            assertFalse(destroyer.isZombie(), "healthy CDP endpoint must not be treated as a zombie")
+        } finally {
+            runCatching { server.close() }
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun testKillProcessSkipsHealthyCdpEndpointWhenRequested() {
+        val tempDir = Files.createTempDirectory("chrome-destroyer-skip-test-")
+        val userDataDir = tempDir.resolve("profile")
+        Files.createDirectories(userDataDir)
+        val (port, server) = startFakeCdpServer()
+        val process = startZombieCandidateProcess(tempDir, userDataDir)
+        try {
+            Files.writeString(
+                userDataDir.resolve(CdpEndpointProbe.DEVTOOLS_ACTIVE_PORT_FILE_NAME),
+                "$port\n/devtools/browser/test-browser\n"
+            )
+            val destroyer = ChromeDestroyer(userDataDir)
+            assertEquals(0, destroyer.killProcess(skipHealthyEndpoint = true))
+            assertTrue(process.isAlive, "a browser with a healthy CDP endpoint must not be killed")
+        } finally {
+            destroyForciblyProcessIfAlive(process)
+            runCatching { server.close() }
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    private fun startFakeCdpServer(): Pair<Int, ServerSocket> {
+        val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val port = server.localPort
+        thread(isDaemon = true, name = "fake-cdp-server") {
+            try {
+                while (!server.isClosed) {
+                    val socket = server.accept()
+                    socket.use { s ->
+                        val reader = s.getInputStream().bufferedReader()
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val body = """{"Browser":"Chrome/159.0","webSocketDebuggerUrl":"ws://127.0.0.1:$port/devtools/browser/test-browser"}"""
+                        val response = "HTTP/1.1 200 OK\r\n" +
+                            "Content-Type: application/json\r\n" +
+                            "Content-Length: ${body.length}\r\n" +
+                            "Connection: close\r\n\r\n$body"
+                        s.getOutputStream().write(response.toByteArray(Charsets.UTF_8))
+                        s.getOutputStream().flush()
+                    }
+                }
+            } catch (_: Exception) {
+                // server closed
+            }
+        }
+        return port to server
     }
 
     private fun startZombieCandidateProcess(tempDir: Path, userDataDir: Path): Process {

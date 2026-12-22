@@ -215,6 +215,17 @@ fun Node.select2(query: String, offset: Int = 1, limit: Int = Int.MAX_VALUE): El
     return select(query, offset, limit)
 }
 
+/**
+ * Safe variant of [select]: never throws on a malformed query, splits top-level
+ * comma-separated branches and skips invalid ones. See [PowerSelector.selectSafely].
+ */
+@JvmOverloads
+fun Node.selectSafely(query: String, offset: Int = 1, limit: Int = Int.MAX_VALUE): Elements {
+    return if (this is Element) {
+        PowerSelector.selectSafely(query, this, offset, limit)
+    } else Elements()
+}
+
 fun Node.selectFirstOrNull(query: String): Element? {
     return (this as? Element)?.let { PowerSelector.selectFirst(query, it) }
 }

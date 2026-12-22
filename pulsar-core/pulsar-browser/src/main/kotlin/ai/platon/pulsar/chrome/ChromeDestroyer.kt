@@ -72,6 +72,13 @@ class ChromeDestroyer(
             return false
         }
 
+        // A browser that publishes a responsive CDP endpoint on this profile is alive and
+        // healthy, not a zombie — even when the recorded child pid has already exited.
+        if (CdpEndpointProbe.findHealthyEndpoint(userDataDir, browserFileSystem.portPath) != null) {
+            logger.info("Profile {} has a healthy CDP endpoint, skip zombie detection", userDataDir)
+            return false
+        }
+
         return try {
             if (isRecordedProcessAlive()) {
                 return true
@@ -112,8 +119,18 @@ class ChromeDestroyer(
         browserFileSystem.clearProcessMarkers()
     }
 
-    internal fun killProcess(candidatePids: Collection<Long> = emptyList()): Int {
+    internal fun killProcess(
+        candidatePids: Collection<Long> = emptyList(),
+        skipHealthyEndpoint: Boolean = false
+    ): Int {
         try {
+            if (skipHealthyEndpoint && CdpEndpointProbe.findHealthyEndpoint(userDataDir, browserFileSystem.portPath) != null) {
+                logger.info(
+                    "Skip killing browser processes for {}: a healthy CDP endpoint is published",
+                    userDataDir
+                )
+                return 0
+            }
             logger.info("Attempting to find and kill process holding lock on {}", userDataDir)
             val knownPids = candidatePids.asSequence()
                 .filter { it > 0 }

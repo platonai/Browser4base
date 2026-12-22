@@ -183,7 +183,7 @@ class WebDriverWaitUntilTest {
  * All other [WebDriver] methods throw [NotImplementedError] and must not be
  * invoked by any waitUntil test.
  */
-private open class TestWaitDriver(
+internal open class TestWaitDriver(
     browser: AbstractBrowser
 ) : AbstractWebDriver("test-guid", browser) {
     override val snapshotService: SnapshotService = mock()
@@ -191,7 +191,7 @@ private open class TestWaitDriver(
     // -------- Abstract members from WebDriver NOT implemented by AbstractWebDriver --------
 
     override val browserType get() = TODO()
-    override val isOpen get() = TODO()
+    override val isOpen get() = true
     override suspend fun healthy(): CheckState = TODO()
     override suspend fun navigate(entry: NavigateEntry) = TODO()
     override suspend fun reload() = TODO()

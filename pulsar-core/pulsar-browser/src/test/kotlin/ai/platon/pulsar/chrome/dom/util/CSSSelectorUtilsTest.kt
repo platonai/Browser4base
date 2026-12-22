@@ -214,4 +214,70 @@ class CSSSelectorUtilsTest {
         // Child has wildcard tag -> class-only
         assertEquals(".chip.primary", CSSSelectorUtils.generateCSSSelector(child))
     }
+
+    @Test
+    @DisplayName("id containing colon falls back to a valid attribute selector")
+    fun idContainingColonFallsBackToAttributeSelector() {
+        val node = MergedDOMTreeNode(
+            nodeName = "DIV",
+            attributes = mapOf("id" to "product:delivery-service")
+        )
+        val sel = CSSSelectorUtils.generateCSSSelector(node)
+        assertEquals("div[id=\"product:delivery-service\"]", sel)
+
+        val doc = org.jsoup.Jsoup.parse("<div id=\"product:delivery-service\"></div>")
+        assertEquals(1, doc.select(sel).size)
+    }
+
+    @Test
+    @DisplayName("id containing dot falls back to attribute selector instead of silent mismatch")
+    fun idContainingDotFallsBackToAttributeSelector() {
+        val node = MergedDOMTreeNode(
+            nodeName = "DIV",
+            attributes = mapOf("id" to "a.b")
+        )
+        val sel = CSSSelectorUtils.generateCSSSelector(node)
+        assertEquals("div[id=\"a.b\"]", sel)
+
+        val doc = org.jsoup.Jsoup.parse("<div id=\"a.b\"></div><div id=\"a\" class=\"b\"></div>")
+        val matched = doc.select(sel)
+        assertEquals(1, matched.size)
+        assertEquals("a.b", matched[0].id())
+    }
+
+    @Test
+    @DisplayName("css identifier validation rejects colon and dot")
+    fun cssIdentifierValidationRejectsColonAndDot() {
+        assertEquals(true, CSSSelectorUtils.isValidCssIdent("main"))
+        assertEquals(true, CSSSelectorUtils.isValidCssIdent("a_b-1"))
+        assertEquals(false, CSSSelectorUtils.isValidCssIdent("product:delivery-service"))
+        assertEquals(false, CSSSelectorUtils.isValidCssIdent("a.b"))
+        assertEquals(false, CSSSelectorUtils.isValidCssIdent("1abc"))
+    }
+
+    @Test
+    @DisplayName("escapeCssIdent escapes punctuation and leading digits")
+    fun escapeCssIdentEscapesSpecialCharacters() {
+        assertEquals("product\\:delivery-service", CSSSelectorUtils.escapeCssIdent("product:delivery-service"))
+        assertEquals("a\\.b", CSSSelectorUtils.escapeCssIdent("a.b"))
+        assertEquals("a\\ b", CSSSelectorUtils.escapeCssIdent("a b"))
+        assertEquals("\\31 abc", CSSSelectorUtils.escapeCssIdent("1abc"))
+    }
+
+    @Test
+    @DisplayName("escapeCssAttrValue escapes quotes, backslashes and newlines")
+    fun escapeCssAttrValueEscapesQuotesBackslashesAndNewlines() {
+        assertEquals("a\\\"b\\\\c", CSSSelectorUtils.escapeCssAttrValue("a\"b\\c"))
+        assertEquals("a\\a b", CSSSelectorUtils.escapeCssAttrValue("a\nb"))
+    }
+
+    @Test
+    @DisplayName("class names that are not valid css identifiers are filtered out")
+    fun invalidClassNamesAreFilteredOut() {
+        val node = MergedDOMTreeNode(
+            nodeName = "DIV",
+            attributes = mapOf("class" to "2col primary a:b")
+        )
+        assertEquals("div.primary", CSSSelectorUtils.generateCSSSelector(node))
+    }
 }

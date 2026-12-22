@@ -118,6 +118,129 @@ object PowerSelector {
     }
 
     /**
+     * Find elements matching selector without ever throwing on a malformed query.
+     *
+     * Top-level comma-separated selectors are evaluated independently: an invalid branch is
+     * logged and skipped, and the remaining valid branches still contribute matches. This keeps
+     * a generated path list (e.g. one containing `:eq(2)` or an invalid id) from failing as a whole.
+     *
+     * Pseudo selectors such as `:eq()`, `:lt()`, `:gt()`, `:in-box()` and `:expr()` are
+     * PowerSelector extensions; standard jsoup `Element.select` does not understand them and
+     * throws `SelectorParseException`.
+     */
+    @JvmOverloads
+    fun selectSafely(cssQuery: String, root: Element, offset: Int = 1, limit: Int = Int.MAX_VALUE): Elements {
+        val query = cssQuery.trim()
+        if (query.isBlank() || offset < 1 || limit <= 0) {
+            return Elements()
+        }
+
+        return runCatching {
+            val parts = splitTopLevelQueries(query)
+            val evaluators = parts.mapNotNull { part ->
+                val trimmed = part.trim()
+                if (trimmed.isBlank()) null else parseOrNullCached(trimmed, root.baseUri())
+            }
+            if (evaluators.isEmpty()) {
+                return Elements()
+            }
+            val evaluator = if (evaluators.size == 1) {
+                evaluators[0]
+            } else {
+                CombiningEvaluator.Or().also { or -> evaluators.forEach { or.add(it) } }
+            }
+            select(evaluator, root).asSequence()
+                .drop(offset - 1).take(limit).toCollection(Elements())
+        }.getOrElse {
+            if (it !is PowerSelectorParseException) {
+                logger.warn("Unexpected exception while selecting '{}'", cssQuery, it)
+            }
+            Elements()
+        }
+    }
+
+    /**
+     * Split a query at top-level commas, ignoring commas inside parentheses, brackets, quotes
+     * and escaped characters.
+     */
+    internal fun splitTopLevelQueries(query: String): List<String> {
+        val parts = mutableListOf<String>()
+        val part = StringBuilder()
+        var depth = 0
+        var quote: Char? = null
+        var escaped = false
+        var i = 0
+        while (i < query.length) {
+            val c = query[i]
+            if (escaped) {
+                part.append(c)
+                escaped = false
+                i++
+                continue
+            }
+            if (c == '\\') {
+                part.append(c)
+                escaped = true
+                i++
+                continue
+            }
+            if (quote != null) {
+                part.append(c)
+                if (c == quote) {
+                    quote = null
+                }
+                i++
+                continue
+            }
+            if ((c == '"' || c == '\'') && hasClosingQuote(query, i + 1, c)) {
+                quote = c
+                part.append(c)
+                i++
+                continue
+            }
+            when {
+                c == '(' || c == '[' -> {
+                    ++depth
+                    part.append(c)
+                }
+                c == ')' || c == ']' -> {
+                    if (depth > 0) --depth
+                    part.append(c)
+                }
+                c == ',' && depth == 0 -> {
+                    parts.add(part.toString())
+                    part.setLength(0)
+                }
+                else -> part.append(c)
+            }
+            i++
+        }
+        if (part.isNotEmpty()) {
+            parts.add(part.toString())
+        }
+        return parts
+    }
+
+    private fun hasClosingQuote(query: String, startIndex: Int, quote: Char): Boolean {
+        var escaped = false
+        for (i in startIndex until query.length) {
+            val c = query[i]
+            if (escaped) {
+                escaped = false
+                continue
+            }
+            if (c == '\\') {
+                escaped = true
+                continue
+            }
+            if (c == quote) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
      * Find elements matching selector.
      *
      * @param cssQuery CSS query

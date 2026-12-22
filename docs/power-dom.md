@@ -41,6 +41,16 @@ val resultLinks = document.select("h3.r > a")
 val bsr = document.select("th:contains(Best Sellers Rank) ~ td")
 ```
 
+> **Note on PowerSelector-only pseudo selectors**
+>
+> `:eq(n)`, `:lt(n)`, `:gt(n)`, `:in-box(...)`, `:expr(...)` and `:matchText` are PulsarR
+> extensions implemented by `PowerSelector`. Standard jsoup `Element.select(...)` does not
+> understand them and throws `SelectorParseException`. Use the PulsarR select entry points
+> (`FeaturedDocument.select`, `PowerSelector.select`) or the never-throwing
+> `selectSafely(...)` variant, which splits top-level comma-separated branches and skips
+> invalid branches. `:eq(n)` is 0-based by element count and is **not** interchangeable with
+> `:nth-child(n)` (1-based over all children).
+
 PulsarRPA extends CSS and Jsoup to solve complex real-world problems:
 
 1. Computes numerical features for each DOM Node
