@@ -144,6 +144,31 @@ class ChromeDestroyerTest {
     }
 
     @Test
+    fun testWindowsProcessListingMatchesNormalizedUserDataDir() {
+        if (!SystemUtils.IS_OS_WINDOWS) {
+            return
+        }
+        val tempDir = Files.createTempDirectory("chrome-destroyer-listing-test-")
+        val userDataDir = tempDir.resolve("profile")
+        val cmd = Path.of(System.getenv("WINDIR") ?: "C:\\Windows", "System32", "cmd.exe").toString()
+        val commandLine = "ping -n 15 127.0.0.1 >nul & rem ${userDataDir.toAbsolutePath()}"
+        val process = ProcessBuilder(cmd, "/c", commandLine).redirectErrorStream(true).start()
+        try {
+            Thread.sleep(250)
+            assertTrue(process.isAlive, "helper process should stay alive during the test")
+            val destroyer = ChromeDestroyer(userDataDir)
+            val lines = destroyer.runWindowsProcessListingCommand()
+            assertTrue(
+                lines.any { it.contains(process.pid().toString()) },
+                "PowerShell listing should match backslash user-data-dir path; got: $lines"
+            )
+        } finally {
+            destroyForciblyProcessIfAlive(process)
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun testIsZombieReturnsFalseWhenHealthyCdpEndpointPublished() {
         val tempDir = Files.createTempDirectory("chrome-destroyer-healthy-test-")
         val userDataDir = tempDir.resolve("profile")

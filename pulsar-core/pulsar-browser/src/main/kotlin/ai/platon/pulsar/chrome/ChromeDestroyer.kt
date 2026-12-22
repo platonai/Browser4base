@@ -266,7 +266,7 @@ class ChromeDestroyer(
         }
     }
 
-    private fun runWindowsProcessListingCommand(): List<String> {
+    internal fun runWindowsProcessListingCommand(): List<String> {
         val command = createWindowsProcessListingCommand()
         return runCommandAndCollectOutput("powershell.exe", "-NoProfile", "-Command", command)
     }
@@ -283,9 +283,9 @@ class ChromeDestroyer(
                         $_.Name -match '^(chrome|chromium|msedge)\.exe$' -or
                         $_.CommandLine -match '(?i)(chrome|chromium|google-chrome|chromium-browser|msedge|microsoft-edge|microsoft-edge-stable)'
                     ) -and
-                    $_.CommandLine.Replace('\\', '/') -like "*$path*"
+                    $_.CommandLine.Replace('\', '/') -like ('*' + $path + '*')
                 } |
-                ForEach-Object { "{0}`t{1}" -f $_.ProcessId, $_.CommandLine }
+                ForEach-Object { $_.ProcessId.ToString() + [char]9 + $_.CommandLine }
         """.trimIndent()
     }
 
