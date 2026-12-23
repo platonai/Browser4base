@@ -13,7 +13,9 @@ import ai.platon.pulsar.api.model.BrowserTab
 import ai.platon.pulsar.api.model.ChromeVersion
 import ai.platon.pulsar.api.model.DevToolsConfig
 import ai.platon.pulsar.api.model.MethodInvocation
+import ai.platon.pulsar.api.model.ProbeResult
 import java.net.URI
+import java.time.Duration
 import java.util.function.Consumer
 import kotlin.reflect.KClass
 
@@ -39,13 +41,39 @@ interface ChromeService : AutoCloseable {
 
     val isActive: Boolean
 
+    /**
+     * Cheap, I/O-free liveness of this service and its local transport.
+     *
+     * Unlike [canConnect] and [probe], reading this property never performs a network round
+     * trip. A `true` value therefore means "not known to be disconnected", not "the browser
+     * is answering"; use [probe] when responsiveness must be established.
+     * */
+    val isConnected: Boolean get() = isActive
+
     val version: ChromeVersion
 
     val host: String
 
     val port: Int
 
+    /**
+     * Check whether the endpoint answers, performing real network I/O.
+     *
+     * A timeout and a closed socket both yield `false`, so prefer [probe] when the caller
+     * has to tell a busy browser from a gone one.
+     * */
     fun canConnect(): Boolean
+
+    /**
+     * Probe the endpoint with a caller-bounded liveness check.
+     *
+     * Defaults to [canConnect], which cannot distinguish a timeout from a closed socket.
+     * Implementations that own a long-lived transport should override it so a browser that
+     * merely missed one probe is reported as [ProbeResult.UNRESPONSIVE] instead of dead.
+     *
+     * @param timeout The upper bound of the probe; the call returns as soon as the endpoint answers.
+     * */
+    fun probe(timeout: Duration): ProbeResult = if (canConnect()) ProbeResult.ALIVE else ProbeResult.CLOSED
 
     @Throws(ChromeServiceException::class)
     fun listTabs(): Array<BrowserTab>

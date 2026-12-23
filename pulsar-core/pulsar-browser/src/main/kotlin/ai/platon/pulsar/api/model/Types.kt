@@ -95,3 +95,27 @@ enum class BrowserEvents {
     maintain,
     didMaintain
 }
+
+/**
+ * The tri-state result of a bounded liveness probe against a browser endpoint.
+ *
+ * A boolean "connected" flag collapses a timeout and a closed socket into the same
+ * `false`, which makes a busy browser (renderer stall, GC, background throttling,
+ * single-threaded non-Chromium engines) indistinguishable from a dead one — polling
+ * callers then reap a live engine. [UNRESPONSIVE] exists so a health loop can tell
+ * "it did not answer in time" from "it is gone" and decide whether to retry or reap.
+ * */
+enum class ProbeResult {
+    /** The endpoint answered a CDP command within the timeout. */
+    ALIVE,
+
+    /** The transport is still open, but no reply arrived within the timeout. */
+    UNRESPONSIVE,
+
+    /** The transport/process is already closed, or the endpoint refused the connection. */
+    CLOSED;
+
+    val isAlive: Boolean get() = this == ALIVE
+
+    val isClosed: Boolean get() = this == CLOSED
+}

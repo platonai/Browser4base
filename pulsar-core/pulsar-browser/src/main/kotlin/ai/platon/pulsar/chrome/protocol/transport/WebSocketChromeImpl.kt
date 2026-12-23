@@ -4,6 +4,7 @@ import ai.platon.pulsar.api.model.BrowserTab
 import ai.platon.pulsar.api.model.CdpTransportMode
 import ai.platon.pulsar.api.model.ChromeVersion
 import ai.platon.pulsar.api.model.DevToolsConfig
+import ai.platon.pulsar.api.model.ProbeResult
 import ai.platon.pulsar.chrome.ChromeService
 import ai.platon.pulsar.chrome.KtorTransportFactory
 import ai.platon.pulsar.chrome.RemoteDevTools
@@ -16,6 +17,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import java.net.URI
+import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -260,19 +262,48 @@ internal class WebSocketChromeImpl(
 
     override val isActive: Boolean get() = !closed.get()
 
+    /**
+     * Transport-level state only: no CDP round trip is performed, so this stays cheap enough
+     * for readiness/health polling loops (issue #29).
+     *
+     * `true` means "no socket of this service is known to be closed" — a browser that is
+     * merely slow still reports connected. Use [probe] to establish responsiveness.
+     */
+    override val isConnected: Boolean
+        get() {
+            if (!isActive) {
+                return false
+            }
+            return if (isFlatten) {
+                flattenMux?.isOpen ?: true
+            } else {
+                rpc?.isOpen ?: true
+            }
+        }
+
     override val version: ChromeVersion get() = browserVersion()
 
-    override fun canConnect(): Boolean {
-        if (closed.get()) {
-            return false
+    override fun canConnect(): Boolean = probe(CAN_CONNECT_TIMEOUT).isAlive
+
+    /**
+     * Send one `Browser.getVersion` bounded by [timeout] and classify the outcome.
+     *
+     * A transport that is open but silent is [ProbeResult.UNRESPONSIVE] — not dead: engines
+     * can miss one probe while busy (background throttling, GC, a single-threaded non-Chromium
+     * engine) and answer the next one. Only a closed/unreachable transport is
+     * [ProbeResult.CLOSED].
+     * */
+    override fun probe(timeout: Duration): ProbeResult {
+        if (!isActive) {
+            return ProbeResult.CLOSED
         }
-        // A live RPC connection is the only proof that counts: any listener can
-        // accept TCP, but only a browser answers Browser.getVersion.
-        val client = rpc
-        return if (client != null && client.isOpen) {
-            runCatching { client.command("Browser.getVersion", timeoutMillis = 2_000) }.isSuccess
-        } else {
-            runCatching { browserVersion() }.isSuccess
+        return try {
+            browserCommand("Browser.getVersion", timeoutMillis = timeout.toMillis().coerceAtLeast(1))
+            ProbeResult.ALIVE
+        } catch (e: ChromeIOException) {
+            if (e.isOpen) ProbeResult.UNRESPONSIVE else ProbeResult.CLOSED
+        } catch (e: Exception) {
+            ProbeResult.UNRESPONSIVE
         }
     }
 
@@ -459,18 +490,22 @@ internal class WebSocketChromeImpl(
         val sessionId: String? = null,
     )
 
-    private fun browserCommand(method: String, params: Map<String, Any?> = emptyMap()): JsonNode {
+    private fun browserCommand(
+        method: String,
+        params: Map<String, Any?> = emptyMap(),
+        timeoutMillis: Long = DEFAULT_COMMAND_TIMEOUT_MILLIS,
+    ): JsonNode {
         if (closed.get()) {
             throw ChromeIOException("Chrome service is closed | $browserWebSocketUrl")
         }
         if (isFlatten) {
-            return flattenRpc().command(method, params)
+            return flattenRpc().command(method, params, timeoutMillis)
         }
         val client = synchronized(this) {
             rpc?.takeIf { it.isOpen }
                 ?: CdpWsRpc(browserWebSocketUrl, transportFactory = transportFactory).also { rpc = it }
         }
-        return client.command(method, params)
+        return client.command(method, params, timeoutMillis)
     }
 
     /**
@@ -526,6 +561,12 @@ internal class WebSocketChromeImpl(
 
     companion object {
         private val MAPPER = ObjectMapper()
+
+        /** Default upper bound of one browser-level CDP command. */
+        private const val DEFAULT_COMMAND_TIMEOUT_MILLIS = 10_000L
+
+        /** Upper bound of [canConnect]'s probe, the historical browser-probe timeout. */
+        internal val CAN_CONNECT_TIMEOUT: Duration = Duration.ofSeconds(2)
 
         /** Every character an external key — and hence a directory name — may not contain. */
         private val UNSAFE_HOST_CHAR = Regex("[^A-Za-z0-9.-]")

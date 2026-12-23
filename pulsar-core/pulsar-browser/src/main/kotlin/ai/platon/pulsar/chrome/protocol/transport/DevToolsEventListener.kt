@@ -12,6 +12,7 @@ import ai.platon.cdt.kt.protocol.support.types.EventListener
 import ai.platon.pulsar.api.model.BrowserTab
 import ai.platon.pulsar.api.model.ChromeVersion
 import ai.platon.pulsar.api.model.DevToolsConfig
+import ai.platon.pulsar.api.model.ProbeResult
 import ai.platon.pulsar.common.NetUtil
 import ai.platon.pulsar.common.getLogger
 import ai.platon.pulsar.common.warnForClose
@@ -21,7 +22,9 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URI
+import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -78,6 +81,9 @@ internal class ChromeImpl(
     private val closed = AtomicBoolean()
 
     override val isActive get() = !closed.get()
+
+    /** HTTP discovery keeps no long-lived transport, so local state is the only cheap signal. */
+    override val isConnected: Boolean get() = isActive
 
     private val _version: Lazy<ChromeVersion> = lazy { refreshVersion() }
 
@@ -141,6 +147,35 @@ internal class ChromeImpl(
     override fun canConnect(): Boolean {
         val url = URI.create("http://$host:$port").toURL()
         return NetUtil.testHttpNetwork(url)
+    }
+
+    /**
+     * Bounded `/json/version` probe (issue #29).
+     *
+     * A refused connection is [ProbeResult.CLOSED]; a connection that is accepted but does
+     * not answer within [timeout] is [ProbeResult.UNRESPONSIVE], so callers can retry a busy
+     * browser instead of reaping it.
+     * */
+    override fun probe(timeout: Duration): ProbeResult {
+        if (!isActive) {
+            return ProbeResult.CLOSED
+        }
+        val millis = timeout.toMillis().coerceIn(1, Int.MAX_VALUE.toLong()).toInt()
+        var connection: HttpURLConnection? = null
+        return try {
+            connection = URI.create("http://$host:$port/$VERSION").toURL().openConnection() as HttpURLConnection
+            connection.connectTimeout = millis
+            connection.readTimeout = millis
+            if (connection.responseCode == HttpURLConnection.HTTP_OK) ProbeResult.ALIVE else ProbeResult.UNRESPONSIVE
+        } catch (e: ConnectException) {
+            ProbeResult.CLOSED
+        } catch (e: SocketTimeoutException) {
+            ProbeResult.UNRESPONSIVE
+        } catch (e: IOException) {
+            ProbeResult.UNRESPONSIVE
+        } finally {
+            connection?.disconnect()
+        }
     }
 
     @Throws(ChromeIOException::class)

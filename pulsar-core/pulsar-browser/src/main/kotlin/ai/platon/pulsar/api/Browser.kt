@@ -2,8 +2,10 @@ package ai.platon.pulsar.api
 
 import ai.platon.pulsar.api.model.BrowserSettings
 import ai.platon.pulsar.api.model.NavigateHistory
+import ai.platon.pulsar.api.model.ProbeResult
 import ai.platon.pulsar.api.model.WebDriverException
 import ai.platon.pulsar.common.CheckState
+import java.time.Duration
 
 /**
  * The Browser defines methods and events to manipulate a real browser.
@@ -61,6 +63,10 @@ interface Browser : AutoCloseable {
 
     /**
      * Check if this browser is open.
+     *
+     * This is a cheap, I/O-free check: it reports local transport/process state and never
+     * performs a CDP round trip, so it is safe to poll in readiness and health loops.
+     * Use [probe] when the actual responsiveness of the browser must be known.
      * */
     val isConnected: Boolean
 
@@ -94,6 +100,17 @@ interface Browser : AutoCloseable {
      * This is a heavy operation and should be called with low frequency.
      * */
     fun healthy(): CheckState
+
+    /**
+     * Probe this browser with a bounded liveness check.
+     *
+     * Unlike [isConnected], this performs I/O. The tri-state result lets a health loop tell
+     * a busy browser ([ProbeResult.UNRESPONSIVE]) from a gone one ([ProbeResult.CLOSED]), so
+     * a slow engine is retried instead of being reaped as dead.
+     *
+     * @param timeout The upper bound of the probe; the call returns as soon as the browser answers.
+     * */
+    fun probe(timeout: Duration): ProbeResult = if (isConnected) ProbeResult.ALIVE else ProbeResult.CLOSED
 
     /**
      * Create a new driver.

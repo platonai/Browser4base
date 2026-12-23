@@ -19,6 +19,7 @@ import ai.platon.pulsar.api.model.CdpTransportMode
 import ai.platon.pulsar.api.model.WebDriverException
 import ai.platon.pulsar.api.model.BrowserTab
 import ai.platon.pulsar.api.model.DevToolsConfig
+import ai.platon.pulsar.api.model.ProbeResult
 import ai.platon.pulsar.common.CheckState
 import ai.platon.pulsar.common.ResourceStatus
 import ai.platon.pulsar.common.config.CapabilityTypes.BROWSER_REUSE_RECOVERED_DRIVERS
@@ -62,6 +63,13 @@ class PulsarBrowser(
 
         /** Upper bound of the probe backoff: a dead tab is still retried once a minute. */
         internal val PAGE_PROBE_BACKOFF_MAX: Duration = Duration.ofSeconds(60)
+
+        /**
+         * Upper bound of [healthy]'s CDP probe. A live browser answers in milliseconds; this is
+         * a liveness probe, not a page-load wait. It is also the longest a caller of [healthy]
+         * can be delayed by an unresponsive browser.
+         */
+        internal val HEALTH_PROBE_TIMEOUT: Duration = Duration.ofSeconds(2)
 
         /**
          * A stable external identity key for an endpoint: the caller's key wins, otherwise the
@@ -144,7 +152,7 @@ class PulsarBrowser(
 
     override val port: Int get() = chrome.port
 
-    override val isConnected: Boolean get() = isActive && chrome.canConnect()
+    override val isConnected: Boolean get() = isActive && chrome.isConnected
 
     override val isActive get() = super.isActive && chrome.isActive
 
@@ -234,28 +242,42 @@ class PulsarBrowser(
                 null
             )
 
-    @Synchronized
+    /**
+     * Check the browser health with one bounded CDP probe (issue #29).
+     *
+     * Deliberately **not** `@Synchronized`: the probe performs I/O and holding the browser-wide
+     * monitor across it serialized `createTab`/`closeTab`/`newDriver` behind a network timeout,
+     * and could deadlock when the probe ran on the CDP delivery thread. The monitor now only
+     * guards the tab operations themselves.
+     * */
     override fun healthy(): CheckState {
         if (!isActive) {
             return CheckState(ResourceStatus.SC_SERVER_ERROR, "Browser is not active")
         }
 
-        if (!chrome.canConnect()) {
-            return CheckState(
+        return when (probe(HEALTH_PROBE_TIMEOUT)) {
+            ProbeResult.ALIVE -> CheckState(0, "Browser is healthy")
+
+            ProbeResult.UNRESPONSIVE -> CheckState(
+                ResourceStatus.SC_GATEWAY_TIMEOUT,
+                "Browser is unresponsive - no CDP reply within ${HEALTH_PROBE_TIMEOUT.toMillis()} ms"
+            )
+
+            ProbeResult.CLOSED -> CheckState(
                 ResourceStatus.SC_SERVICE_UNAVAILABLE,
-                "Browser service unavailable - failed to connect to browser"
+                "Browser service unavailable - the transport is closed"
             )
         }
+    }
 
-        val canGetVersion = runCatching { chrome.version }.isSuccess
-        if (!canGetVersion) {
-            return CheckState(
-                ResourceStatus.SC_SERVICE_UNAVAILABLE,
-                "Browser service unavailable - failed to get version"
-            )
+    /**
+     * Bounded liveness probe delegated to the CDP service, with its tri-state result preserved.
+     * */
+    override fun probe(timeout: Duration): ProbeResult {
+        if (!isActive) {
+            return ProbeResult.CLOSED
         }
-
-        return CheckState(0, "Browser is healthy")
+        return runCatching { chrome.probe(timeout) }.getOrDefault(ProbeResult.UNRESPONSIVE)
     }
 
     @Synchronized
