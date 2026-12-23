@@ -27,6 +27,9 @@ object CSSSelectorUtils {
         if (value.isEmpty()) {
             return value
         }
+        if (value == "-") {
+            return "\\-"
+        }
         val sb = StringBuilder(value.length)
         value.forEachIndexed { i, c ->
             when {

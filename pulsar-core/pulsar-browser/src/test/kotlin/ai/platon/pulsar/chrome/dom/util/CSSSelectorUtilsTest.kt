@@ -262,6 +262,7 @@ class CSSSelectorUtilsTest {
         assertEquals("a\\.b", CSSSelectorUtils.escapeCssIdent("a.b"))
         assertEquals("a\\ b", CSSSelectorUtils.escapeCssIdent("a b"))
         assertEquals("\\31 abc", CSSSelectorUtils.escapeCssIdent("1abc"))
+        assertEquals("\\-", CSSSelectorUtils.escapeCssIdent("-"))
     }
 
     @Test
