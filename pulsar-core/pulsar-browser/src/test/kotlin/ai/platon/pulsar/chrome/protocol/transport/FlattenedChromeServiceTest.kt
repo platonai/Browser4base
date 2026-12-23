@@ -3,6 +3,7 @@ package ai.platon.pulsar.chrome.protocol.transport
 import ai.platon.pulsar.api.model.BrowserTab
 import ai.platon.pulsar.api.model.CdpTransportMode
 import ai.platon.pulsar.api.model.DevToolsConfig
+import ai.platon.pulsar.api.model.ProbeResult
 import ai.platon.pulsar.chrome.Transport
 import ai.platon.pulsar.chrome.TransportFactory
 import com.fasterxml.jackson.databind.JsonNode
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.Test
 import java.net.URI
+import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.function.Consumer
 
@@ -96,6 +98,23 @@ class FlattenedChromeServiceTest {
             assertTrue(second.isOpen)
             assertEquals(2, factory.created.size, "the shared socket must be reopened")
             assertEquals(1, factory.created[1].frames("Target.attachToTarget").size)
+        } finally {
+            chrome.close()
+        }
+    }
+
+    @Test
+    @DisplayName("probe reports CLOSED on a dead flattened socket without rebuilding it")
+    fun probeOnDeadSocketDoesNotRebuild() {
+        val factory = ScriptedTransportFactory()
+        val chrome = chrome(factory)
+        try {
+            val first = chrome.createDevTools(tab(), DevToolsConfig())
+            factory.created[0].close()
+            assertFalse(first.isOpen)
+
+            assertEquals(ProbeResult.CLOSED, chrome.probe(Duration.ofMillis(500)))
+            assertEquals(1, factory.created.size, "a probe must not open a new socket or drop cached clients")
         } finally {
             chrome.close()
         }

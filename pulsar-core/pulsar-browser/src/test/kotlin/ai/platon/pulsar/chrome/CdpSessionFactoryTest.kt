@@ -1,11 +1,13 @@
 package ai.platon.pulsar.chrome
 
+import ai.platon.cdt.kt.protocol.support.types.EventHandler
 import ai.platon.pulsar.chrome.util.ChromeIOException
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotSame
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DisplayName
@@ -72,6 +74,51 @@ class CdpSessionFactoryTest {
 
             assertSame(first, second)
             assertEquals(1, transport.frames("Target.attachToTarget").size)
+            assertEquals(setOf(SESSION_ID), factory.attachedSessionIds)
+        } finally {
+            factory.close()
+        }
+    }
+
+    @Test
+    @DisplayName("browser-level events reach the attached devtools client")
+    fun browserEventsReachAttachedClient() {
+        val transport = ScriptedTransport()
+        val factory = createCdpSessionFactory(transport)
+        try {
+            val devTools = factory.attach(TARGET_ID)
+            val latch = CountDownLatch(1)
+            devTools.addEventListener(
+                "Target",
+                "targetCreated",
+                EventHandler { latch.countDown() },
+                Any::class.java,
+            )
+
+            transport.pushServerFrame("""{"method":"Target.targetCreated","params":{"targetInfo":{"targetId":"T2"}}}""")
+
+            assertTrue(latch.await(5, TimeUnit.SECONDS), "the attached client must receive browser-level events")
+        } finally {
+            factory.close()
+        }
+    }
+
+    @Test
+    @DisplayName("a browser-side detach makes the factory replace the stale client")
+    fun externalDetachReplacesStaleClient() {
+        val transport = ScriptedTransport()
+        val factory = createCdpSessionFactory(transport)
+        try {
+            val first = factory.attach(TARGET_ID)
+            transport.pushServerFrame("""{"method":"Target.detachedFromTarget","params":{"sessionId":"$SESSION_ID"}}""")
+
+            assertFalse(first.isOpen, "the detached devtools client must report itself closed")
+            assertTrue(factory.attachedSessionIds.isEmpty(), "a detached session must not stay in the factory")
+
+            val second = factory.attach(TARGET_ID)
+
+            assertNotSame(first, second, "a stale client must not be returned again")
+            assertEquals(2, transport.frames("Target.attachToTarget").size)
             assertEquals(setOf(SESSION_ID), factory.attachedSessionIds)
         } finally {
             factory.close()
@@ -147,7 +194,7 @@ class CdpSessionFactoryTest {
             val response = mapper.createObjectNode()
             response.put("id", id)
             response.set<JsonNode>("result", result)
-            push(response.toString())
+            pushServerFrame(response.toString())
         }
 
         override fun addMessageHandler(consumer: Consumer<String>) {
@@ -161,7 +208,7 @@ class CdpSessionFactoryTest {
         fun frames(method: String): List<JsonNode> =
             sentFrames.map { mapper.readTree(it) }.filter { it["method"]?.asText() == method }
 
-        private fun push(text: String) {
+        fun pushServerFrame(text: String) {
             consumers.forEach { it.accept(text) }
         }
     }

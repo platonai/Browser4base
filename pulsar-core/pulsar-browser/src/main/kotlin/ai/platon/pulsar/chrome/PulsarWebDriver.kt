@@ -441,6 +441,7 @@ open class PulsarWebDriver constructor(
         frameManager.reset()
         resetNavigateEntry(navigateEntry.userTypedUrl.ifBlank { navigateUrl ?: "" })
         rpc.invokeOnPage("reload") {
+            prepareNavigationTracking()
             browserProtocol.reloadPage()
         }
     }
@@ -464,6 +465,7 @@ open class PulsarWebDriver constructor(
 
         resetNavigateEntry(entries[targetIndex].url)
         rpc.invokeOnPage("goBack") {
+            prepareNavigationTracking()
             browserProtocol.navigateToHistoryEntry(entryId)
         }
     }
@@ -489,6 +491,7 @@ open class PulsarWebDriver constructor(
 
         resetNavigateEntry(entries[targetIndex].url)
         rpc.invokeOnPage("goForward") {
+            prepareNavigationTracking()
             browserProtocol.navigateToHistoryEntry(entryId)
         }
     }
@@ -502,6 +505,12 @@ open class PulsarWebDriver constructor(
     private fun resetNavigateEntry(url: String) {
         navigateEntry = NavigateEntry(url)
         navigateUrl = url
+    }
+
+    /** Enable network events and install navigation listeners once for this driver. */
+    private suspend fun prepareNavigationTracking() {
+        networkManager.enable()
+        ensureNavigationListeners()
     }
 
     @Throws(WebDriverException::class)
@@ -2484,8 +2493,7 @@ open class PulsarWebDriver constructor(
             browserProtocol.setBlockedURLs(blockedURLs)
         }
 
-        networkManager.enable()
-        ensureNavigationListeners()
+        prepareNavigationTracking()
 
         val proxyEntry = browser.id.fingerprint.proxyEntry
         if (proxyEntry?.username != null) {

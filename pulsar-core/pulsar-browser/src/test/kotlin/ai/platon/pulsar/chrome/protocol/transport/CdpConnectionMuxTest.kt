@@ -113,6 +113,53 @@ class CdpConnectionMuxTest {
     }
 
     @Test
+    @DisplayName("a control-only browser channel does not steal browser events from a consumer")
+    fun controlBrowserChannelDoesNotTakePrimary() {
+        val transport = FakeTransport()
+        val mux = CdpConnectionMux(transport)
+        val controlFrames = mutableListOf<String>()
+        val clientFrames = mutableListOf<String>()
+        mux.browserChannel(receivesBrowserEvents = false).addMessageHandler(Consumer { controlFrames += it })
+        mux.browserChannel().addMessageHandler(Consumer { clientFrames += it })
+
+        transport.push("""{"method":"Target.targetCreated","params":{"targetInfo":{"targetId":"T1"}}}""")
+
+        assertEquals(1, clientFrames.size, "the event-receiving channel must get browser events")
+        assertTrue(controlFrames.isEmpty(), "a control-only channel must not receive browser events")
+        assertEquals(0, mux.droppedFrameCount)
+    }
+
+    @Test
+    @DisplayName("concurrent browser channel creation elects a single event receiver")
+    fun concurrentBrowserChannelsElectOnePrimary() {
+        val transport = FakeTransport()
+        val mux = CdpConnectionMux(transport)
+        val threads = 8
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(threads)
+        val start = java.util.concurrent.CountDownLatch(1)
+        try {
+            val futures = (1..threads).map {
+                pool.submit<SessionChannel> {
+                    start.await()
+                    mux.browserChannel()
+                }
+            }
+            start.countDown()
+            val channels = futures.map { it.get(10, java.util.concurrent.TimeUnit.SECONDS) }
+            val received = channels.map { mutableListOf<String>() }
+            channels.forEachIndexed { index, channel ->
+                channel.addMessageHandler(Consumer { received[index] += it })
+            }
+
+            transport.push("""{"method":"Target.targetCreated","params":{"targetInfo":{"targetId":"T1"}}}""")
+
+            assertEquals(1, received.count { it.isNotEmpty() }, "exactly one channel must receive a browser event")
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
     @DisplayName("Target.detachedFromTarget fails the session's pending requests immediately")
     fun aDetachedTargetFailsPendingRequests() {
         runBlocking {

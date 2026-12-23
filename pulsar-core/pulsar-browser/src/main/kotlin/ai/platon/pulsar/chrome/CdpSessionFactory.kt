@@ -83,20 +83,48 @@ private class MuxCdpSessionFactory(
     private val logger = getLogger(this)
     private val closed = AtomicBoolean()
     private val mux = CdpConnectionMux(transport, ownsTransport, name = "cdp-session-factory")
-    private val rpc = CdpChannelRpc(mux.browserChannel(), "cdp-session-factory")
+    private val rpc = CdpChannelRpc(
+        mux.browserChannel(receivesBrowserEvents = false),
+        "cdp-session-factory",
+    )
     private val sessions = ConcurrentHashMap<String, AttachedSession>()
 
     override val isOpen: Boolean get() = !closed.get() && mux.isOpen
 
     override val attachedSessionIds: Set<String>
-        get() = sessions.values.mapTo(mutableSetOf()) { it.sessionId }
+        get() {
+            val active = mutableSetOf<String>()
+            val iterator = sessions.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                if (entry.value.devTools.isOpen) {
+                    active += entry.value.sessionId
+                } else {
+                    iterator.remove()
+                }
+            }
+            return active
+        }
 
     override fun attach(targetId: String): ChromeDevToolsService {
         require(targetId.isNotBlank()) { "The CDP target id must not be blank" }
         if (!isOpen) {
             throw ChromeIOException("The CDP session factory is closed | target=$targetId")
         }
-        return sessions.computeIfAbsent(targetId) { attach0(it) }.devTools
+        val session = sessions.compute(targetId) { _, existing ->
+            if (existing != null && existing.devTools.isOpen) {
+                existing
+            } else {
+                existing?.let { stale ->
+                    runCatching {
+                        rpc.command("Target.detachFromTarget", mapOf("sessionId" to stale.sessionId))
+                    }
+                    runCatching { stale.devTools.close() }
+                }
+                attach0(targetId)
+            }
+        } ?: throw ChromeIOException("Failed to attach the CDP target | $targetId")
+        return session.devTools
     }
 
     override fun detach(targetId: String) {
@@ -126,7 +154,11 @@ private class MuxCdpSessionFactory(
         val sessionId = result.get("sessionId")?.asText()?.takeIf { it.isNotBlank() }
             ?: throw ChromeIOException("Target.attachToTarget returned no sessionId | $targetId")
 
-        val devTools = ChromeDevToolsImpl(mux.browserChannel(), mux.sessionChannel(sessionId), config)
+        val devTools = ChromeDevToolsImpl(
+            mux.browserChannel(),
+            mux.sessionChannel(sessionId),
+            config,
+        )
         logger.debug("Attached to target {} | session {}", targetId, sessionId)
         return AttachedSession(sessionId, devTools)
     }

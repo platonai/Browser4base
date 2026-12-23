@@ -130,7 +130,7 @@ object PowerSelector {
      */
     @JvmOverloads
     fun selectSafely(cssQuery: String, root: Element, offset: Int = 1, limit: Int = Int.MAX_VALUE): Elements {
-        val query = cssQuery.trim()
+        val query = normalizeQueryOrNull(cssQuery)?.trim().orEmpty()
         if (query.isBlank() || offset < 1 || limit <= 0) {
             return Elements()
         }

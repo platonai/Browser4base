@@ -298,13 +298,47 @@ internal class WebSocketChromeImpl(
             return ProbeResult.CLOSED
         }
         return try {
-            browserCommand("Browser.getVersion", timeoutMillis = timeout.toMillis().coerceAtLeast(1))
+            probeBrowserCommand("Browser.getVersion", timeoutMillis = timeout.toMillis().coerceAtLeast(1))
             ProbeResult.ALIVE
         } catch (e: ChromeIOException) {
             if (e.isOpen) ProbeResult.UNRESPONSIVE else ProbeResult.CLOSED
         } catch (e: Exception) {
             ProbeResult.UNRESPONSIVE
         }
+    }
+
+    /**
+     * Probe without triggering the flattened self-healing rebuild.
+     *
+     * A flattened socket that was already closed means every cached session is gone; a probe
+     * must report that state as closed instead of silently opening a new socket, dropping
+     * cached devtools clients and then claiming the browser is alive.
+     */
+    private fun probeBrowserCommand(method: String, timeoutMillis: Long): JsonNode {
+        if (!isFlatten) {
+            return browserCommand(method, timeoutMillis = timeoutMillis)
+        }
+        val client = synchronized(flattenLock) {
+            val mux = flattenMux
+            if (mux != null) {
+                if (!mux.isOpen) {
+                    throw ChromeIOException(
+                        "The flattened CDP connection is closed | $browserWebSocketUrl",
+                        isOpen = false,
+                    )
+                }
+                flattenRpc?.takeIf { it.isOpen } ?: CdpChannelRpc(
+                    mux.browserChannel(receivesBrowserEvents = false),
+                    browserWebSocketUrl,
+                ).also { flattenRpc = it }
+            } else {
+                CdpChannelRpc(
+                    flattenMux().browserChannel(receivesBrowserEvents = false),
+                    browserWebSocketUrl,
+                ).also { flattenRpc = it }
+            }
+        }
+        return client.command(method, emptyMap(), timeoutMillis)
     }
 
     /**
@@ -555,7 +589,10 @@ internal class WebSocketChromeImpl(
         if (existing != null && existing.isOpen) {
             existing
         } else {
-            CdpChannelRpc(flattenMux().browserChannel(), browserWebSocketUrl).also { flattenRpc = it }
+            CdpChannelRpc(
+                flattenMux().browserChannel(receivesBrowserEvents = false),
+                browserWebSocketUrl,
+            ).also { flattenRpc = it }
         }
     }
 

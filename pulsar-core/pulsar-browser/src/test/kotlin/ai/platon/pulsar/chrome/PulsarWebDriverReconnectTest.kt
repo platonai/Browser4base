@@ -6,7 +6,9 @@ import ai.platon.pulsar.api.model.BrowserTab
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.DisplayName
 import org.junit.jupiter.api.Test
+import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -48,6 +50,23 @@ class PulsarWebDriverReconnectTest {
             val driver = PulsarWebDriver("guid-2", BrowserTab(), protocol, newBrowser())
             assertTrue(driver.reconnect())
             verify(protocol, never()).reconnect()
+        }
+    }
+
+    @Test
+    @DisplayName("reload installs navigation tracking for a fresh driver")
+    fun testReloadInstallsNavigationTrackingForFreshDriver() {
+        runBlocking {
+            val protocol = mock<BrowserProtocol>()
+            whenever(protocol.isOpen).thenReturn(true)
+
+            val driver = PulsarWebDriver("guid-reload", BrowserTab(), protocol, newBrowser())
+            driver.reload()
+
+            verify(protocol).networkEnable()
+            verify(protocol).onFrameNavigated(any())
+            verify(protocol).onDocumentOpened(any())
+            verify(protocol).onWindowOpen(any())
         }
     }
 

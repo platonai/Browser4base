@@ -27,6 +27,14 @@ class PowerSelectorSafeSelectTest {
     }
 
     @Test
+    fun selectSafelySkipsInvalidBranchInQuotedCommaQuery() {
+        val doc = Documents.parse("<div><p class=\"a\">first</p><p class=\"a\">second</p></div>")
+        val els = doc.selectSafely("\"p:eq(1), div:invalidpseudo, p.a\"")
+        assertEquals(2, els.size)
+        assertEquals(listOf("first", "second"), els.map { it.text() })
+    }
+
+    @Test
     fun splitTopLevelQueriesHandlesApostropheInsideBarePseudoArgument() {
         val parts = PowerSelector.splitTopLevelQueries("p:contains(don't), div:invalidpseudo")
         assertEquals(2, parts.size)

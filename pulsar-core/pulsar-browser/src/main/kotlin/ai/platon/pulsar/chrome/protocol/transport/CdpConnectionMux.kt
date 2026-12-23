@@ -54,6 +54,8 @@ internal class CdpConnectionMux(
     private val pending = ConcurrentHashMap<Long, PendingRequest>()
     private val sessions = ConcurrentHashMap<String, SessionChannel>()
     private val browserChannels = CopyOnWriteArrayList<SessionChannel>()
+    private val browserEventChannels = CopyOnWriteArrayList<SessionChannel>()
+    private val browserChannelLock = Any()
     private val closed = AtomicBoolean()
 
     @Volatile
@@ -83,12 +85,22 @@ internal class CdpConnectionMux(
      * Several `ChromeDevToolsImpl` instances may hold a view; only the primary view receives
      * browser events, so `Target.targetCreated` is not duplicated per tab. Any view can still
      * send `Target.*` commands.
+     *
+     * Control-only channels (such as the internal RPC used to attach targets) pass
+     * [receivesBrowserEvents] = `false`: they can still send commands, but they never compete
+     * for the primary event-delivery slot, so a consumer channel created later still receives
+     * browser events.
      */
-    fun browserChannel(): SessionChannel {
+    fun browserChannel(receivesBrowserEvents: Boolean = true): SessionChannel {
         val channel = SessionChannel(this, null)
-        browserChannels.add(channel)
-        if (primaryBrowserChannel == null || primaryBrowserChannel?.isOpen != true) {
-            primaryBrowserChannel = channel
+        synchronized(browserChannelLock) {
+            browserChannels.add(channel)
+            if (receivesBrowserEvents) {
+                browserEventChannels.add(channel)
+                if (primaryBrowserChannel == null || primaryBrowserChannel?.isOpen != true) {
+                    primaryBrowserChannel = channel
+                }
+            }
         }
         return channel
     }
@@ -102,9 +114,12 @@ internal class CdpConnectionMux(
         if (channel.sessionId != null) {
             sessions.remove(channel.sessionId, channel)
         } else {
-            browserChannels.remove(channel)
-            if (primaryBrowserChannel === channel) {
-                primaryBrowserChannel = browserChannels.firstOrNull { it.isOpen }
+            synchronized(browserChannelLock) {
+                browserChannels.remove(channel)
+                browserEventChannels.remove(channel)
+                if (primaryBrowserChannel === channel) {
+                    primaryBrowserChannel = browserEventChannels.firstOrNull { it.isOpen }
+                }
             }
         }
     }
@@ -192,9 +207,12 @@ internal class CdpConnectionMux(
 
         failAllPending("The CDP connection is closed")
         detachAllSessions()
-        browserChannels.forEach { it.markDetached() }
-        browserChannels.clear()
-        primaryBrowserChannel = null
+        synchronized(browserChannelLock) {
+            browserChannels.forEach { it.markDetached() }
+            browserChannels.clear()
+            browserEventChannels.clear()
+            primaryBrowserChannel = null
+        }
 
         connection.close()
         if (ownsTransport) {
@@ -264,16 +282,19 @@ internal class CdpConnectionMux(
             return
         }
 
-        // A browser-level event is delivered exactly once: to the primary browser view.
-        val target = primaryBrowserChannel?.takeIf { it.isOpen }
-            ?: browserChannels.firstOrNull { it.isOpen }
+        // A browser-level event is delivered exactly once: to the primary event-receiving view.
+        val target = synchronized(browserChannelLock) {
+            val current = primaryBrowserChannel?.takeIf { it.isOpen }
+                ?: browserEventChannels.firstOrNull { it.isOpen }
+            if (current != null && current !== primaryBrowserChannel) {
+                primaryBrowserChannel = current
+            }
+            current
+        }
         if (target == null) {
             droppedFrames.incrementAndGet()
             logger.debug("Dropped a browser event without a browser channel | {}", method)
             return
-        }
-        if (target !== primaryBrowserChannel) {
-            primaryBrowserChannel = target
         }
         target.deliver(node.toString())
     }
