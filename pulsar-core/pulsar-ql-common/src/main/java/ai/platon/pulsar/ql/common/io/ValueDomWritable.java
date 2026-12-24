@@ -11,25 +11,26 @@ import org.jsoup.nodes.Element;
 import java.io.DataInput;
 import java.io.DataOutput;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.HexFormat;
 
 public class ValueDomWritable implements Writable {
 
     public static int CACHE_SIZE = 200;
-    private static final FeaturedDocument NIL_DOC = FeaturedDocument.Companion.getNIL();
-    private static final String NIL_DOC_HTML = FeaturedDocument.Companion.getNIL_DOC_HTML();
-    private static final int NIL_DOC_LENGTH = FeaturedDocument.Companion.getNIL_DOC_LENGTH();
     private static final Duration CACHE_EXPIRES = Duration.ofMinutes(10);
-    private static final String CACHED_HINT = "(cached)";
+    private static final Duration CLIENT_CACHE_EXPIRES = Duration.ofMinutes(30);
+    private static final String ROOT_SELECTOR = "#root";
 
-    // server side
-    // TODO: check if this is client side or server side, ensure items in client side lives longer than that in server side
-    private static final ConcurrentLRUCache<String, String> pageCache = new ConcurrentLRUCache<>(CACHE_EXPIRES, CACHE_SIZE);
+    // server side: document id (baseUri + content hash) -> html
+    private static final ConcurrentLRUCache<String, String> pageCache =
+            new ConcurrentLRUCache<>(CACHE_EXPIRES, CACHE_SIZE);
 
-    // client side
-    private static final Map<String, FeaturedDocument> documentCache = new ConcurrentHashMap<>();
+    // client side: document id -> parsed document
+    private static final ConcurrentLRUCache<String, FeaturedDocument> documentCache =
+            new ConcurrentLRUCache<>(CLIENT_CACHE_EXPIRES, CACHE_SIZE);
 
     private ValueDom dom;
 
@@ -49,63 +50,135 @@ public class ValueDomWritable implements Writable {
         Element ele = dom.getElement();
         Document doc = ele.ownerDocument();
         String baseUri = doc.baseUri();
+        // The document root has the fixed selector "#root" since jsoup does not
+        // build a path selector for the document itself.
+        String selector = ele instanceof Document ? ROOT_SELECTOR : ele.cssSelector();
+        String html = outerHtml(doc);
+        String documentId = documentId(baseUri, html);
 
-        out.writeBytes(doc.baseUri());
-        out.write('\n'); // make a line
+        writeString(out, baseUri);
+        writeString(out, selector);
+        writeString(out, documentId);
 
-        out.writeBytes(ele.cssSelector());
-        out.write('\n'); // make a line
-
-        String html = pageCache.get(baseUri);
-        if (html != null && !html.isEmpty()) {
-            // tell the client it's cached
-            html = CACHED_HINT;
+        if (pageCache.get(documentId) != null) {
+            // tell the client the document is already cached
+            out.writeBoolean(true);
         } else {
-            // not cached, cache it
-            html = doc.outerHtml();
-            pageCache.put(baseUri, html);
+            pageCache.put(documentId, html);
+            out.writeBoolean(false);
+            byte[] bytes = html.getBytes(StandardCharsets.UTF_8);
+            out.writeInt(bytes.length);
+            out.write(bytes);
         }
-
-        out.writeInt(html.length());
-        out.write(html.getBytes());
     }
 
     /**
-     * TODO: The local cache might not sync with the server side which lead to no data in client side, we need a better solution
-     */
+     * The remote side may have evicted the cached document, in that case a nil dom is returned instead of failing.
+     * */
     @Override
     public void readFields(DataInput in) throws IOException {
-        String baseUri = in.readLine();
-        String selector = in.readLine();
-        int htmlLen = in.readInt();
+        String baseUri = readString(in);
+        String selector = readString(in);
+        String documentId = readString(in);
+        boolean cached = in.readBoolean();
 
-        String html;
         FeaturedDocument doc;
-        if (htmlLen == CACHED_HINT.length()) {
-            // cached
-            doc = documentCache.get(baseUri);
-            in.skipBytes(htmlLen);
+        if (cached) {
+            doc = documentCache.get(documentId);
+            if (doc == null) {
+                dom = ValueDom.NIL;
+                return;
+            }
         } else {
-            // not cached
-            byte[] bytes = new byte[htmlLen];
+            int htmlLength = in.readInt();
+            if (htmlLength < 0) {
+                throw new IOException("Invalid html length: " + htmlLength);
+            }
+            byte[] bytes = new byte[htmlLength];
             in.readFully(bytes);
-            html = new String(bytes);
+            String html = new String(bytes, StandardCharsets.UTF_8);
 
             doc = Documents.INSTANCE.parse(html, baseUri);
-            documentCache.put(baseUri, doc);
+            documentCache.put(documentId, doc);
         }
 
-        if (doc == null) {
-            doc = NIL_DOC;
+        dom = resolve(doc, selector);
+    }
+
+    /**
+     * Read the legacy (format version 1) layout: baseUri line, selector line, int html length, html bytes.
+     * */
+    public void readLegacyFields(DataInput in) throws IOException {
+        String baseUri = in.readLine();
+        String selector = in.readLine();
+        int htmlLength = in.readInt();
+        if (baseUri == null || selector == null || htmlLength < 0) {
+            throw new IOException("Invalid legacy ValueDom payload");
         }
 
+        byte[] bytes = new byte[htmlLength];
+        in.readFully(bytes);
+        String html = new String(bytes, StandardCharsets.UTF_8);
+
+        FeaturedDocument doc = Documents.INSTANCE.parse(html, baseUri);
+        dom = resolve(doc, selector);
+    }
+
+    private static ValueDom resolve(FeaturedDocument doc, String selector) {
         Element ele;
-        if (selector.equals("#root")) {
+        if (selector.isEmpty() || ROOT_SELECTOR.equals(selector)) {
             ele = doc.unbox();
         } else {
-            ele = doc.selectFirst(selector);
+            // selectFirst throws NoSuchElementException when the selector does not match
+            ele = doc.selectFirstOrNull(selector);
         }
+        return ValueDom.getOrNil(ele);
+    }
 
-        dom = ValueDom.get(ele);
+    /**
+     * Serialize the document with pretty print disabled to keep the node structure (and therefore
+     * node sequence based identities) identical after a round trip.
+     * */
+    private static String outerHtml(Document doc) {
+        synchronized (doc) {
+            boolean prettyPrint = doc.outputSettings().prettyPrint();
+            if (!prettyPrint) {
+                return doc.outerHtml();
+            }
+            doc.outputSettings().prettyPrint(false);
+            try {
+                return doc.outerHtml();
+            } finally {
+                doc.outputSettings().prettyPrint(true);
+            }
+        }
+    }
+
+    private static String documentId(String baseUri, String html) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            digest.update(baseUri.getBytes(StandardCharsets.UTF_8));
+            digest.update((byte) 0);
+            digest.update(html.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
+    }
+
+    private static void writeString(DataOutput out, String value) throws IOException {
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        out.writeInt(bytes.length);
+        out.write(bytes);
+    }
+
+    private static String readString(DataInput in) throws IOException {
+        int length = in.readInt();
+        if (length < 0) {
+            throw new IOException("Invalid string length: " + length);
+        }
+        byte[] bytes = new byte[length];
+        in.readFully(bytes);
+        return new String(bytes, StandardCharsets.UTF_8);
     }
 }
