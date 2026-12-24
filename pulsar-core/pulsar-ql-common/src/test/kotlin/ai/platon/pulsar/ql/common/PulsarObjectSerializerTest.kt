@@ -242,8 +242,8 @@ class PulsarObjectSerializerTest {
     }
 
     @Test
-    @DisplayName("test cached hint without client cache falls back to nil")
-    fun testCachedHintWithoutClientCacheFallsBackToNil() {
+    @DisplayName("test cached hint without client cache fails fast")
+    fun testCachedHintWithoutClientCacheFailsFast() {
         val baseUri = uniqueBaseUri()
         val content = "缺失客户端缓存-${UUID.randomUUID()}"
         val dom = elementDom("""<div id="miss">$content</div>""", baseUri, "#miss")
@@ -253,8 +253,10 @@ class PulsarObjectSerializerTest {
         assertTrue(second.size < first.size)
 
         // The full payload has never been deserialized, so the client cache has no entry.
-        val missing = serializer.deserialize(second)
-        assertSame(ValueDom.NIL, missing)
+        val ex = assertFailsWith<DbException> { serializer.deserialize(second) }
+        assertEquals(ErrorCode.DESERIALIZATION_FAILED_1, ex.errorCode)
+        assertTrue(ex.message!!.contains("Cached document is missing on the client"))
+        assertTrue(ex.message!!.contains(baseUri))
 
         // Once the full payload arrives, the cached payload can be resolved.
         val full = serializer.deserialize(first) as ValueDom
@@ -614,21 +616,26 @@ class PulsarObjectSerializerTest {
     }
 
     @Test
-    @DisplayName("test deserializing a cached payload with unknown document returns nil dom")
-    fun testDeserializeCachedPayloadWithUnknownDocumentReturnsNilDom() {
+    @DisplayName("test deserializing a cached payload with unknown document fails fast")
+    fun testDeserializeCachedPayloadWithUnknownDocumentFailsFast() {
+        val baseUri = uniqueBaseUri()
+        val documentId = UUID.randomUUID().toString()
         val baos = ByteArrayOutputStream()
         DataOutputStream(baos).use { out ->
             out.writeInt(ValueDom.type)
             out.writeInt(formatVersion())
-            writeString(out, uniqueBaseUri())
+            writeString(out, baseUri)
             writeString(out, "html > body > div")
-            writeString(out, UUID.randomUUID().toString())
+            writeString(out, documentId)
             out.writeBoolean(true)
         }
 
-        val result = serializer.deserialize(baos.toByteArray())
+        val ex = assertFailsWith<DbException> { serializer.deserialize(baos.toByteArray()) }
 
-        assertSame(ValueDom.NIL, result)
+        assertEquals(ErrorCode.DESERIALIZATION_FAILED_1, ex.errorCode)
+        assertTrue(ex.message!!.contains("Cached document is missing on the client"))
+        assertTrue(ex.message!!.contains(baseUri))
+        assertTrue(ex.message!!.contains(documentId))
     }
 
     @Test

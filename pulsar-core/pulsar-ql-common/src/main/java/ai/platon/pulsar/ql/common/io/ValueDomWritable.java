@@ -5,6 +5,8 @@ import ai.platon.pulsar.common.io.Writable;
 import ai.platon.pulsar.dom.Documents;
 import ai.platon.pulsar.dom.FeaturedDocument;
 import ai.platon.pulsar.ql.common.types.ValueDom;
+import org.h2.api.ErrorCode;
+import org.h2.message.DbException;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 
@@ -73,7 +75,9 @@ public class ValueDomWritable implements Writable {
     }
 
     /**
-     * The remote side may have evicted the cached document, in that case a nil dom is returned instead of failing.
+     * A cached payload requires the client to already hold the referenced document.
+     * If the document is missing (for example after a restart, cache eviction or a fresh client),
+     * deserialization fails fast instead of silently degrading to a nil dom.
      * */
     @Override
     public void readFields(DataInput in) throws IOException {
@@ -86,8 +90,9 @@ public class ValueDomWritable implements Writable {
         if (cached) {
             doc = documentCache.get(documentId);
             if (doc == null) {
-                dom = ValueDom.NIL;
-                return;
+                throw DbException.get(ErrorCode.DESERIALIZATION_FAILED_1,
+                        "Cached document is missing on the client: baseUri=" + baseUri
+                                + ", documentId=" + documentId);
             }
         } else {
             int htmlLength = in.readInt();
