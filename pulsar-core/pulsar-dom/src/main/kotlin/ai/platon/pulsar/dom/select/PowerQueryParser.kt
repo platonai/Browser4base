@@ -167,16 +167,77 @@ class PowerQueryParser(private val query: String) {
     }
 
     private fun byId() {
-        val id = tq.consumeCssIdentifier()
+        val id = consumeCssIdentifier()
         Validate.notEmpty(id)
         evals.add(PowerEvaluator.PowerId(id))
     }
 
     private fun byClass() {
-        val className = tq.consumeCssIdentifier()
+        val className = consumeCssIdentifier()
         Validate.notEmpty(className)
         evals.add(PowerEvaluator.PowerClass(className.trim()))
     }
+
+    /**
+     * Consume a CSS identifier from [tq], honoring CSS backslash escapes.
+     *
+     * Jsoup's `TokenQueue.consumeCssIdentifier()` stops at a backslash, so
+     * selectors produced by `CSS.escape` — numeric-leading ids such as
+     * `#\\31 23numeric`, or class names containing punctuation such as
+     * `.x\\:y` / `.disabled\\:opacity-50` — failed to parse (empty id / stray
+     * token at the backslash).  CSS escape syntax is either `\\` + 1..6 hex
+     * digits + an optional single whitespace terminator, or `\\` + any other
+     * character.  The decoded characters are kept verbatim so id/class
+     * evaluators compare them against the element's real attribute value.
+     */
+    private fun consumeCssIdentifier(): String {
+        val sb = StringBuilder()
+        while (!tq.isEmpty) {
+            val c = tq.peek()
+            if (c == '\\') {
+                tq.consume()
+                if (tq.isEmpty) {
+                    break
+                }
+                val next = tq.peek()
+                if (next == '\n' || next == '\r' || next.code == 0x0C) {
+                    // A backslash followed by a newline is not a valid CSS escape.
+                    tq.consume()
+                    continue
+                }
+                if (next.isHexDigit()) {
+                    val hex = StringBuilder()
+                    while (!tq.isEmpty && hex.length < 6 && tq.peek().isHexDigit()) {
+                        hex.append(tq.consume())
+                    }
+                    if (!tq.isEmpty && tq.peek().isWhitespace()) {
+                        tq.consume()
+                    }
+                    val codePoint = hex.toString().toIntOrNull(16) ?: 0xFFFD
+                    if (codePoint == 0 || codePoint > 0x10FFFF || codePoint in 0xD800..0xDFFF) {
+                        sb.append('\uFFFD')
+                    } else {
+                        sb.appendCodePoint(codePoint)
+                    }
+                } else {
+                    sb.append(tq.consume())
+                }
+                continue
+            }
+            if (isCssIdentChar(c)) {
+                sb.append(tq.consume())
+            } else {
+                break
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun Char.isHexDigit(): Boolean =
+        this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F'
+
+    private fun isCssIdentChar(c: Char): Boolean =
+        c.isLetterOrDigit() || c == '-' || c == '_' || c.code >= 0x80
 
     private fun byTag() {
         // todo - these aren't dealing perfectly with case sensitivity. For case sensitive parsers, we should also make

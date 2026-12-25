@@ -10,6 +10,7 @@ import ai.platon.pulsar.api.BrowserProtocol
 import ai.platon.pulsar.api.model.NodeRef
 import ai.platon.pulsar.api.snapshot.SnapshotService
 import ai.platon.pulsar.api.model.ElementRefCriteria
+import ai.platon.pulsar.api.model.WebDriverException
 import ai.platon.pulsar.common.Strings
 import ai.platon.pulsar.common.brief
 import ai.platon.pulsar.common.getLogger
@@ -128,7 +129,12 @@ class DOMHandler(
             // Frame-scope failures are deterministic user-facing errors; they
             // must surface instead of degrading to element-not-found.
             throw e
+        } catch (e: WebDriverException) {
+            throw e
         } catch (e: CDPReturnError) {
+            if (isInvalidSelectorError(e)) {
+                throw invalidSelectorException(locator, e)
+            }
             // code: -32000 message: "Could not find node with given id"
             // This exception is expected, will change this log to debug
             if (e.errorCode != -32000L) {
@@ -142,6 +148,33 @@ class DOMHandler(
             logger.warn("[Unexpected] exception ", e)
             null
         }
+    }
+
+    /**
+     * Chromium reports a malformed selector from `DOM.querySelector` /
+     * `DOM.querySelectorAll` as a CDP error instead of an empty result.  The
+     * error is distinguishable from "no match" (which returns nodeId 0) by its
+     * message; classifying it here lets callers surface a syntax error instead
+     * of a misleading "element not found".
+     */
+    private fun isInvalidSelectorError(e: Throwable): Boolean {
+        val message = buildString {
+            if (e is CDPReturnError) append(e.errorMessage ?: "")
+            append(' ')
+            append(e.message ?: "")
+        }.lowercase()
+        return message.contains("dom error while querying") ||
+            message.contains("syntaxerror") ||
+            message.contains("not a valid selector") ||
+            message.contains("failed to execute 'queryselector")
+    }
+
+    private fun invalidSelectorException(selector: String, e: Throwable): WebDriverException {
+        val detail = when (e) {
+            is CDPReturnError -> e.errorMessage ?: e.message
+            else -> e.message
+        } ?: "the selector is not valid CSS"
+        return WebDriverException("Invalid CSS selector \"$selector\": $detail", e)
     }
 
     @Throws(ChromeDriverException::class)
@@ -210,6 +243,9 @@ class DOMHandler(
         val nodeIds = try {
             browserProtocol.querySelectorAll(rootId, selector)
         } catch (e: CDPReturnError) {
+            if (isInvalidSelectorError(e)) {
+                throw invalidSelectorException(selector, e)
+            }
             if (e.errorCode != -32000L) {
                 logger.warn(
                     "Exception from domAPI?.querySelectorAll | selector={}, errorCode={}, errorMessage={} | {}",
@@ -217,6 +253,8 @@ class DOMHandler(
                 )
             }
             null
+        } catch (e: WebDriverException) {
+            throw e
         } catch (e: Exception) {
             logger.warn("Unexpected exception from domAPI?.querySelectorAll ", e)
             null
@@ -286,7 +324,12 @@ class DOMHandler(
             // Frame-scope failures are deterministic user-facing errors; they
             // must surface instead of degrading to element-not-found.
             throw e
+        } catch (e: WebDriverException) {
+            throw e
         } catch (e: CDPReturnError) {
+            if (isInvalidSelectorError(e)) {
+                throw invalidSelectorException(locator, e)
+            }
             // code: -32000 message: "Could not find node with given id"
             // This exception is expected, will change this log to debug
             if (e.errorCode != -32000L) {
@@ -415,6 +458,9 @@ class DOMHandler(
         } catch (e: FrameScopeException) {
             throw e
         } catch (e: CDPReturnError) {
+            if (isInvalidSelectorError(e)) {
+                throw invalidSelectorException(cssSelector, e)
+            }
             if (e.errorCode != -32000L) {
                 logger.warn(
                     "Exception from querySelector in frame | selector={}, frameId={}, errorCode={}, errorMessage={} | {}",
@@ -422,6 +468,8 @@ class DOMHandler(
                 )
             }
             0
+        } catch (e: WebDriverException) {
+            throw e
         } catch (e: Exception) {
             logger.warn("Unexpected exception from querySelector in frame | selector={}", cssSelector, e)
             0
@@ -449,7 +497,12 @@ class DOMHandler(
             frameManager.queryAllInFrame(frameId, cssSelector)
         } catch (e: FrameScopeException) {
             throw e
+        } catch (e: WebDriverException) {
+            throw e
         } catch (e: CDPReturnError) {
+            if (isInvalidSelectorError(e)) {
+                throw invalidSelectorException(cssSelector, e)
+            }
             if (e.errorCode != -32000L) {
                 logger.warn(
                     "Exception from querySelectorAll in frame | selector={}, frameId={}, errorCode={}, errorMessage={} | {}",
@@ -535,6 +588,9 @@ class DOMHandler(
         val nodeId = try {
             browserProtocol.querySelector(rootId, cssSelector)
         } catch (e: CDPReturnError) {
+            if (isInvalidSelectorError(e)) {
+                throw invalidSelectorException(cssSelector, e)
+            }
             // code: -32000 message: "Could not find node with given id"
             // This exception is expected, will change this log to debug
             if (e.errorCode != -32000L) {
@@ -544,6 +600,8 @@ class DOMHandler(
                 )
             }
             null
+        } catch (e: WebDriverException) {
+            throw e
         } catch (e: Exception) {
             logger.warn("Unexpected exception from domAPI?.querySelector ", e)
             null

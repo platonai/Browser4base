@@ -62,15 +62,22 @@ open class Locator(
                 trimmed = "backend:${trimmed.substring(1)}"
             }
 
-            val parts = trimmed.split(':')
-            if (parts.size == 1) {
-                return if (parts[0].startsWith("//")) {
-                    Locator(Type.XPATH, parts[0])
-                } else Locator(Type.CSS_PATH, parts[0])
+            // Only treat the text before the first ':' as a locator-type prefix when it is a
+            // known type name. CSS selectors routinely contain ':' (pseudo-classes like
+            // `li:nth-child(2)`, attribute values such as `[id="a:b"]`, escaped class names
+            // `.x\:y`), so any other prefix -- including an empty one (`:root`) -- means the
+            // whole string is a CSS selector / XPath expression.
+            val colon = trimmed.indexOf(':')
+            if (colon > 0) {
+                val type = Type.parse(trimmed.substring(0, colon))
+                if (type != null) {
+                    return Locator(type, trimmed.substring(colon + 1))
+                }
             }
 
-            val type = Type.parse(parts[0]) ?: return null
-            return Locator(type, trimmed.substringAfter(":"))
+            return if (trimmed.startsWith("//")) {
+                Locator(Type.XPATH, trimmed)
+            } else Locator(Type.CSS_PATH, trimmed)
         }
     }
 }
