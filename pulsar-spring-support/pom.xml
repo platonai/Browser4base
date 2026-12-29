@@ -20,6 +20,13 @@
 
     <artifactId>pulsar-spring-support</artifactId>
     <name>Pulsar Spring Support</name>
+
+    <properties>
+        <!-- Publishing cost control: this module only aggregates submodules, so only the
+             submodules are deployed to Maven Central. -->
+        <maven.deploy.skip>true</maven.deploy.skip>
+        <skipPublishing>true</skipPublishing>
+    </properties>
     <packaging>pom</packaging>
 
     <modules>

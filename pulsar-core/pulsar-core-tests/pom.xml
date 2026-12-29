@@ -23,6 +23,12 @@
 
     <name>Pulsar Core Tests</name>
 
+    <properties>
+        <!-- Publishing cost control: aggregator for test modules, not published. -->
+        <maven.deploy.skip>true</maven.deploy.skip>
+        <skipPublishing>true</skipPublishing>
+    </properties>
+
     <build>
         <defaultGoal>package</defaultGoal>
     </build>

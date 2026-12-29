@@ -21,6 +21,12 @@
     <artifactId>pulsar-ql-tests</artifactId>
     <name>Pulsar QL Tests</name>
 
+    <properties>
+        <!-- Publishing cost control: test-only module, not published to Maven Central. -->
+        <maven.deploy.skip>true</maven.deploy.skip>
+        <skipPublishing>true</skipPublishing>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>ai.platon.pulsar</groupId>

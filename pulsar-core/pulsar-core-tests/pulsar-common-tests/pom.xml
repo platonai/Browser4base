@@ -22,6 +22,12 @@
     <artifactId>pulsar-common-tests</artifactId>
     <name>Pulsar Common Tests</name>
 
+    <properties>
+        <!-- Publishing cost control: test-only module, not published to Maven Central. -->
+        <maven.deploy.skip>true</maven.deploy.skip>
+        <skipPublishing>true</skipPublishing>
+    </properties>
+
     <build>
         <plugins>
             <plugin>

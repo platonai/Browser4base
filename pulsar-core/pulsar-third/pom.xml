@@ -24,6 +24,13 @@
 
     <name>Pulsar Third</name>
 
+    <properties>
+        <!-- Publishing cost control: this module only aggregates submodules, so only the
+             submodules are deployed to Maven Central. -->
+        <maven.deploy.skip>true</maven.deploy.skip>
+        <skipPublishing>true</skipPublishing>
+    </properties>
+
     <modules>
         <module>pulsar-llm</module>
     </modules>

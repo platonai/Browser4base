@@ -21,6 +21,13 @@
     <packaging>pom</packaging>
 
     <name>Pulsar Core</name>
+
+    <properties>
+        <!-- Publishing cost control: this module only aggregates submodules, so only the
+             submodules are deployed to Maven Central. -->
+        <maven.deploy.skip>true</maven.deploy.skip>
+        <skipPublishing>true</skipPublishing>
+    </properties>
     <dependencies>
         <dependency>
             <groupId>ai.platon.pulsar</groupId>
