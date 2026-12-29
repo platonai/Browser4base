@@ -263,7 +263,11 @@ jobs:
         if: success()
         run: |
           echo "=== Deploying to Maven Central ==="
-          ./mvnw --batch-mode deploy -P 'deploy,!test-jar' -Dmaven.test.skip=true \
+          # The pulsar-resources test-jar profile must stay active: several modules declare a
+          # test-scope dependency on that classifier, and Maven resolves it from the reactor
+          # even when tests are skipped. Deactivating it fails the build with
+          # "Could not find artifact ai.platon.pulsar:pulsar-resources:jar:tests:<version>".
+          ./mvnw --batch-mode deploy -P deploy -DskipTests \
             -Dgpg.passphrase="$GPG_PASSPHRASE" \
             -Dgpg.batch=true \
             -Dgpg.pinentry-mode=loopback \
