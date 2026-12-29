@@ -21,7 +21,10 @@ class MockSiteController {
         return "Hello, World! This is a plain text."
     }
 
-    @GetMapping("csv", produces = ["text/csv"])
+    // Chrome does not render text/csv: it turns the response into a download and aborts the
+    // navigation with net::ERR_ABORTED, so a test that opens this resource would never reach a
+    // loaded page. The payload stays CSV; only the media type is one the browser renders.
+    @GetMapping("csv", produces = ["text/plain;charset=UTF-8"])
     fun csv(): String {
         return """
 1,2,3,4,5,6,7
