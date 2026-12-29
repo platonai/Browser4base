@@ -263,7 +263,7 @@ jobs:
         if: success()
         run: |
           echo "=== Deploying to Maven Central ==="
-          ./mvnw --batch-mode deploy -P deploy -DskipTests \
+          ./mvnw --batch-mode deploy -P 'deploy,!test-jar' -Dmaven.test.skip=true \
             -Dgpg.passphrase="$GPG_PASSPHRASE" \
             -Dgpg.batch=true \
             -Dgpg.pinentry-mode=loopback \

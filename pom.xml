@@ -74,15 +74,6 @@
         </repository>
     </repositories>
 
-    <!-- Required by dokka-maven-plugin -->
-    <pluginRepositories>
-        <pluginRepository>
-            <id>jcenter</id>
-            <name>JCenter</name>
-            <url>https://jcenter.bintray.com/</url>
-        </pluginRepository>
-    </pluginRepositories>
-
     <!-- Default active modules. The main goal is to allow the user to run PulsarApplication
      with a single click in the IDE right after opening the project. -->
     <modules>
@@ -533,12 +524,6 @@
             </dependency>
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
-                <artifactId>pulsar-ql-common</artifactId>
-                <classifier>shaded</classifier>
-                <version>${project.version}</version>
-            </dependency>
-            <dependency>
-                <groupId>ai.platon.pulsar</groupId>
                 <artifactId>pulsar-ql</artifactId>
                 <version>${project.version}</version>
             </dependency>
@@ -582,7 +567,7 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
 
-        <dokka.version>1.9.10</dokka.version>
+        <dokka.version>2.3.1</dokka.version>
 
         <surefire.version>3.5.4</surefire.version>
 

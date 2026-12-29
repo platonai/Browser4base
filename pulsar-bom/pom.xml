@@ -67,15 +67,6 @@
         </repository>
     </repositories>
 
-    <!-- Required by dokka-maven-plugin -->
-    <pluginRepositories>
-        <pluginRepository>
-            <id>jcenter</id>
-            <name>JCenter</name>
-            <url>https://jcenter.bintray.com/</url>
-        </pluginRepository>
-    </pluginRepositories>
-
     <profiles>
         <profile>
             <id>deploy</id>
@@ -225,7 +216,6 @@
             <dependency>
                 <groupId>ai.platon.pulsar</groupId>
                 <artifactId>pulsar-ql-common</artifactId>
-                <classifier>shaded</classifier>
                 <version>${browser4.base.version}</version>
             </dependency>
 
