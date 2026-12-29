@@ -506,8 +506,17 @@ object BrowserFiles {
      * */
     fun getContextGroupLockFileFromUserDataDir(userDataDir: Path): Path {
         val contextBaseDir = userDataDir.parent
-        val groupDir = contextBaseDir.parent
-        val lockFile = groupDir.resolveSibling(CONTEXT_LOCK_NAME)
+        val groupDir = contextBaseDir?.parent
+        // The lock file must stay inside the context tree. A user data dir that is too shallow
+        // to derive a group dir (e.g. a temp profile directly under the system temp dir) would
+        // place the lock file next to a top-level directory, i.e. in the filesystem root, where
+        // it can not be created — every marker cleanup would then fail silently.
+        val parentOfGroupDir = groupDir?.parent
+        val lockFile = if (groupDir == null || parentOfGroupDir == null || parentOfGroupDir == groupDir.root) {
+            contextBaseDir.resolve(CONTEXT_LOCK_NAME)
+        } else {
+            groupDir.resolveSibling(CONTEXT_LOCK_NAME)
+        }
         return ensureLockFile(lockFile)
     }
 
