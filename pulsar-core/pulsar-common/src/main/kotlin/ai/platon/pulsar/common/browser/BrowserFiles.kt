@@ -506,8 +506,23 @@ object BrowserFiles {
      * */
     fun getContextGroupLockFileFromUserDataDir(userDataDir: Path): Path {
         val contextBaseDir = userDataDir.parent
+            ?: return ensureLockFile(userDataDir.resolve(CONTEXT_LOCK_NAME))
         val groupDir = contextBaseDir.parent
-        val lockFile = groupDir.resolveSibling(CONTEXT_LOCK_NAME)
+            ?: return ensureLockFile(contextBaseDir.resolve(CONTEXT_LOCK_NAME))
+
+        // The lock file sits one level above the context group directory. When the group
+        // directory is directly below the filesystem root (a temp directory such as /tmp is the
+        // common case in tests and containers) that level resolves to the root itself, which is
+        // not writable for an unprivileged user: the lock file could never be created, every
+        // lock attempt failed with an IOException, and callers that treat the failure as
+        // best-effort (stale marker clean-up) silently did nothing. Keep the lock inside the
+        // group directory in that case.
+        val siblingLockFile = groupDir.resolveSibling(CONTEXT_LOCK_NAME)
+        val lockFile = if (siblingLockFile.parent?.let { Files.isWritable(it) } == true) {
+            siblingLockFile
+        } else {
+            groupDir.resolve(CONTEXT_LOCK_NAME)
+        }
         return ensureLockFile(lockFile)
     }
 
