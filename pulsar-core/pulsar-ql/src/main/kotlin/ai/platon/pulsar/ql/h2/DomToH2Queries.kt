@@ -278,7 +278,7 @@ object DomToH2Queries {
         if (colType == ValueDom.type) {
             collection.forEach { rs.addRow(it) }
         } else {
-            collection.forEach { e -> rs.addRow(ValueString.get(e?.toString() ?: "")) }
+            collection.forEach { e -> rs.addRow(e?.toString() ?: "") }
         }
 
         return rs

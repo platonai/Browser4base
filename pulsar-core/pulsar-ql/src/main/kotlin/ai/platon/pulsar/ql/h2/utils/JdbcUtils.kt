@@ -41,16 +41,18 @@ object JdbcUtils {
                             else -> stmt.setString(k, Strings.removeNonPrintableChar(sourceRs.getString(k)))
                         }
                     }
+                    if (dryRun) {
+                        val sql = "insert" + stmt.toString().substringAfter("insert") + ";"
+                        ResultSetUtils.sqlLog.info(sql)
+                    } else {
+                        affectedRows += stmt.executeUpdate()
+                    }
                 } catch (e: SQLException) {
                     logger.warn("Failed to create stmt {}", e.message)
                 }
             }
 
-            if (dryRun) {
-                val sql = "insert" + stmt.toString().substringAfter("insert") + ";"
-                ResultSetUtils.sqlLog.info(sql)
-            } else {
-                affectedRows = stmt.executeUpdate()
+            if (!dryRun) {
                 sinkConnection.commit()
             }
         }

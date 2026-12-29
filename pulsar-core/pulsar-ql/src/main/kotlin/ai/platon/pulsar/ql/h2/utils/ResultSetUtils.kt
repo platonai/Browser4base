@@ -81,7 +81,8 @@ object ResultSetUtils {
 
                 val na = a.array as Array<*>
                 if (i < na.size) {
-                    rows[i][j] = na[i].toString()
+                    val v = na[i]
+                    rows[i][j] = if (v is Value) v.string else v?.toString()
                 } else {
                     rows[i][j] = null
                 }
