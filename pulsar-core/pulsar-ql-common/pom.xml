@@ -38,7 +38,10 @@
                             <goal>shade</goal>
                         </goals>
                         <configuration>
-                            <shadedArtifactAttached>true</shadedArtifactAttached>
+                            <!-- Written to target/ only: the uber-jar duplicates classes that are
+                                 already published individually, and no module consumes it, so it is
+                                 kept out of the deployment to save publishing quota. -->
+                            <outputFile>${project.build.directory}/${project.build.finalName}-shaded.jar</outputFile>
                             <minimizeJar>true</minimizeJar>
                             <artifactSet>
                                 <includes>
