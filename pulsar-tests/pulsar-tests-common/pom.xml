@@ -21,13 +21,6 @@
     <artifactId>pulsar-tests-common</artifactId>
     <name>Pulsar Tests Common</name>
 
-    <properties>
-        <!-- Publishing cost control: this is test support for this repository, not a
-             consumer artifact, so it is kept out of the Maven Central deployment. -->
-        <maven.deploy.skip>true</maven.deploy.skip>
-        <skipPublishing>true</skipPublishing>
-    </properties>
-
     <build>
         <defaultGoal>install</defaultGoal>
 

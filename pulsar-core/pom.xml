@@ -22,12 +22,10 @@
 
     <name>Pulsar Core</name>
 
-    <properties>
-        <!-- Publishing cost control: this module only aggregates submodules, so only the
-             submodules are deployed to Maven Central. -->
-        <maven.deploy.skip>true</maven.deploy.skip>
-        <skipPublishing>true</skipPublishing>
-    </properties>
+    <!-- This pom is both an aggregator and the parent of pulsar-parse / pulsar-protocol,
+         so it must stay publishable: consumers resolve the child poms through it.
+         Never set maven.deploy.skip / skipPublishing here — both are inherited, and the
+         whole subtree then silently disappears from the deployment (4.12.0 shipped that way). -->
     <dependencies>
         <dependency>
             <groupId>ai.platon.pulsar</groupId>
