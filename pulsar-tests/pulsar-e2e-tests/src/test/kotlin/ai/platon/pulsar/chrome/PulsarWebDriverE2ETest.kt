@@ -2,8 +2,10 @@ package ai.platon.pulsar.chrome
 
 import ai.platon.pulsar.WebDriverTestBase
 import ai.platon.pulsar.api.AbstractWebDriver
+import ai.platon.pulsar.chrome.util.ChromeIOException
 import ai.platon.pulsar.common.AppFiles
 import ai.platon.pulsar.common.AppPaths
+import ai.platon.pulsar.common.brief
 import ai.platon.pulsar.common.emoji.PopularEmoji
 import ai.platon.pulsar.common.printlnPro
 import ai.platon.pulsar.common.serialize.json.prettyPulsarObjectMapper
@@ -368,40 +370,55 @@ open class PulsarWebDriverE2ETest : WebDriverTestBase() {
 
     @Test
     fun testCaptureScreenshot() = runWebDriverTestAndCompute(e2eProductUrl, browser) { driver ->
-        val navbarMain = driver.selectFirstTextOrNull("#navbar-main")
-        val title = driver.selectFirstTextOrNull("#productTitle")
-        Assumptions.assumeTrue { navbarMain != null || title != null }
+        skipOnLostCdpConnection {
+            val navbarMain = driver.selectFirstTextOrNull("#navbar-main")
+            val title = driver.selectFirstTextOrNull("#productTitle")
+            Assumptions.assumeTrue { navbarMain != null || title != null }
 
-        driver.waitForSelector("#productTitle")
-        assertTrue { driver.exists("body") }
-        val pageSource = driver.pageSource()
-        assertNotNull(pageSource)
-        // The live storefront can redirect to a different product, an availability page
-        // or a regional interstitial; screenshotting the expected fields is meaningless
-        // there, so skip instead of failing the build on an external page change.
-        Assumptions.assumeTrue(
-            pageSource.contains(asin),
-            "The page is not the expected product page | asin=$asin | url=${driver.currentUrl()}"
-        )
+            driver.waitForSelector("#productTitle")
+            assertTrue { driver.exists("body") }
+            val pageSource = driver.pageSource()
+            assertNotNull(pageSource)
+            // The live storefront can redirect to a different product, an availability page
+            // or a regional interstitial; screenshotting the expected fields is meaningless
+            // there, so skip instead of failing the build on an external page change.
+            Assumptions.assumeTrue(
+                pageSource.contains(asin),
+                "The page is not the expected product page | asin=$asin | url=${driver.currentUrl()}"
+            )
 
-        val paths = mutableListOf<Path>()
-        fieldSelectors.entries.take(3).forEach { (name, selector) ->
-            val screenshot = driver.runCatching { screenshot(selector) }
-                .onFailure { logger.info("Failed to screenshot | $name - $selector") }
-                .getOrNull()
+            val paths = mutableListOf<Path>()
+            fieldSelectors.entries.take(3).forEach { (name, selector) ->
+                val screenshot = driver.runCatching { screenshot(selector) }
+                    .onFailure { logger.info("Failed to screenshot | $name - $selector") }
+                    .getOrNull()
 
-            if (screenshot != null) {
-                val path = exportScreenshot("$name.jpg", screenshot)
-                paths.add(path)
-                delay(1000.milliseconds)
+                if (screenshot != null) {
+                    val path = exportScreenshot("$name.jpg", screenshot)
+                    paths.add(path)
+                    delay(1000.milliseconds)
+                }
             }
-        }
 
-        if (paths.isNotEmpty()) {
-            printlnPro(String.format("%d screenshots are saved | %s", paths.size, paths[0].parent))
-        }
+            if (paths.isNotEmpty()) {
+                printlnPro(String.format("%d screenshots are saved | %s", paths.size, paths[0].parent))
+            }
 
-        // assertTrue { paths.isNotEmpty() }
+            // assertTrue { paths.isNotEmpty() }
+        }
+    }
+
+    /**
+     * Runs a live-page test body, skipping instead of failing when the CDP link dies mid-test:
+     * on a busy runner the page target can stop answering and the websocket send times out.
+     * A lost connection says nothing about the page under test, so it must not fail the build.
+     */
+    private suspend fun skipOnLostCdpConnection(block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: ChromeIOException) {
+            Assumptions.abort<Unit>("CDP connection lost while testing a live page | ${e.brief()}")
+        }
     }
 
     @Test

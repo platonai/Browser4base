@@ -6,10 +6,12 @@ import ai.platon.cdt.kt.protocol.types.runtime.RemoteObject
 import ai.platon.pulsar.api.BrowserProtocol
 import ai.platon.pulsar.api.model.BrowserSettings
 import ai.platon.pulsar.chrome.util.CDPReturnError
+import ai.platon.pulsar.chrome.util.ChromeIOException
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.DisplayName
@@ -85,6 +87,21 @@ class PageHandlerTest {
             .thenThrow(CDPReturnError(errorCode = -32000, message = "Could not find node with given id"))
 
         assertFalse(pageHandler.exists("div.test"))
+        Unit
+    }
+
+    @Test
+    @DisplayName("exists rethrows a lost cdp connection instead of reporting a miss")
+    fun existsRethrowsLostConnection() = runBlocking {
+        val document: Node = mock()
+        whenever(document.nodeId).thenReturn(1)
+        whenever(browserProtocol.getDocument()).thenReturn(document)
+        whenever(browserProtocol.querySelector(any(), any()))
+            .thenThrow(ChromeIOException("WebSocket send timed out after 10000ms | ws://127.0.0.1:36085/devtools/page/1"))
+
+        assertThrows(ChromeIOException::class.java) {
+            runBlocking { pageHandler.exists("body") }
+        }
         Unit
     }
 

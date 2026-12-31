@@ -11,6 +11,7 @@ import ai.platon.pulsar.api.BrowserProtocol
 import ai.platon.pulsar.api.model.Locator
 import ai.platon.pulsar.chrome.FrameManager
 import ai.platon.pulsar.chrome.FrameScopeException
+import ai.platon.pulsar.chrome.util.ChromeIOException
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -284,5 +285,55 @@ class DOMHandlerTest {
         }
 
         assertTrue(e.message!!.contains("not reachable"))
+    }
+
+    // -------------------------------------------------------------------------
+    // A lost CDP connection is not an empty DOM: lookups must surface it instead
+    // of reporting "element not found" to the caller.
+    // -------------------------------------------------------------------------
+
+    @Test
+    @DisplayName("queryLocator rethrows a lost cdp connection instead of reporting not-found")
+    fun queryLocatorRethrowsLostConnection() = runBlocking {
+        val document: Node = mock()
+        whenever(document.nodeId).thenReturn(1)
+        whenever(browserProtocol.getDocument()).thenReturn(document)
+        whenever(browserProtocol.querySelector(any(), any()))
+            .thenThrow(ChromeIOException("WebSocket send timed out after 10000ms"))
+
+        assertThrows(ChromeIOException::class.java) {
+            runBlocking { domHandler.queryLocator("div.test") }
+        }
+        Unit
+    }
+
+    @Test
+    @DisplayName("queryLocatorAll rethrows a lost cdp connection instead of reporting not-found")
+    fun queryLocatorAllRethrowsLostConnection() = runBlocking {
+        val document: Node = mock()
+        whenever(document.nodeId).thenReturn(1)
+        whenever(browserProtocol.getDocument()).thenReturn(document)
+        whenever(browserProtocol.querySelectorAll(any(), any()))
+            .thenThrow(ChromeIOException("WebSocket send timed out after 10000ms"))
+
+        assertThrows(ChromeIOException::class.java) {
+            runBlocking { domHandler.queryLocatorAll("div.test") }
+        }
+        Unit
+    }
+
+    @Test
+    @DisplayName("xpath lookups rethrow a lost cdp connection instead of reporting not-found")
+    fun xpathLookupRethrowsLostConnection() = runBlocking {
+        val document: Node = mock()
+        whenever(document.nodeId).thenReturn(1)
+        whenever(browserProtocol.getDocument()).thenReturn(document)
+        whenever(browserProtocol.performSearch(any(), any()))
+            .thenThrow(ChromeIOException("WebSocket send timed out after 10000ms"))
+
+        assertThrows(ChromeIOException::class.java) {
+            runBlocking { domHandler.queryLocator("//div") }
+        }
+        Unit
     }
 }
