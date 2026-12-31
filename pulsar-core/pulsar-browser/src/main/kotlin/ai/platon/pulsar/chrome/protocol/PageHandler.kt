@@ -69,6 +69,12 @@ class PageHandler constructor(
         return if (isActive) browserProtocol.navigate(url, referrer, transitionType, frameId, referrerPolicy) else null
     }
 
+    /**
+     * Returns true when [locator] resolves to a DOM node.
+     *
+     * A lookup that finds nothing returns false. A connection-level CDP failure is rethrown
+     * instead of being reported as a miss, so callers can tell "absent" from "unreachable".
+     */
     suspend fun exists(locator: String): Boolean {
         val node = dom.queryLocator(locator)
         val nodeId = node?.nodeId

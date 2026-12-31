@@ -5,6 +5,7 @@ import ai.platon.pulsar.chrome.FrameScopeException
 import ai.platon.pulsar.chrome.dom.CDPSnapshotService
 import ai.platon.pulsar.chrome.util.CDPReturnError
 import ai.platon.pulsar.chrome.util.ChromeDriverException
+import ai.platon.pulsar.chrome.util.ChromeIOException
 import ai.platon.pulsar.api.model.Locator
 import ai.platon.pulsar.api.BrowserProtocol
 import ai.platon.pulsar.api.model.NodeRef
@@ -19,6 +20,14 @@ data class LocatorAndCssSelector(
     val cssSelector: String?,
 )
 
+/**
+ * Resolves selectors to DOM nodes through the CDP DOM domain.
+ *
+ * A lookup that finds no node reports a miss by returning `null`, but connection-level failures
+ * ([ChromeIOException]: closed transport, websocket send timeout, failed attach) are rethrown.
+ * A dead CDP link is not an empty DOM; degrading it to `null` turns an infrastructure failure
+ * into a silent "element not found" in the layers above (see `PageHandler.exists`).
+ */
 class DOMHandler(
     private val browserProtocol: BrowserProtocol,
     /**
@@ -138,6 +147,8 @@ class DOMHandler(
                 logger.debug("Element not found for selector '{}'", locator)
             }
             null
+        } catch (e: ChromeIOException) {
+            throw e
         } catch (e: Exception) {
             logger.warn("[Unexpected] exception ", e)
             null
@@ -217,6 +228,8 @@ class DOMHandler(
                 )
             }
             null
+        } catch (e: ChromeIOException) {
+            throw e
         } catch (e: Exception) {
             logger.warn("Unexpected exception from domAPI?.querySelectorAll ", e)
             null
@@ -272,6 +285,8 @@ class DOMHandler(
                 )
             }
             null
+        } catch (e: ChromeIOException) {
+            throw e
         } catch (e: Exception) {
             logger.warn("Unexpected exception from domAPI?.performSearch/getSearchResults ", e)
             null
@@ -296,6 +311,8 @@ class DOMHandler(
                 logger.debug("Element not found for selector '{}'", locator)
             }
             null
+        } catch (e: ChromeIOException) {
+            throw e
         } catch (e: Exception) {
             logger.warn("[Unexpected] exception ", e)
             null
@@ -422,6 +439,8 @@ class DOMHandler(
                 )
             }
             0
+        } catch (e: ChromeIOException) {
+            throw e
         } catch (e: Exception) {
             logger.warn("Unexpected exception from querySelector in frame | selector={}", cssSelector, e)
             0
@@ -457,6 +476,8 @@ class DOMHandler(
                 )
             }
             emptyList()
+        } catch (e: ChromeIOException) {
+            throw e
         } catch (e: Exception) {
             logger.warn("Unexpected exception from querySelectorAll in frame | selector={}", cssSelector, e)
             emptyList()
@@ -521,6 +542,8 @@ class DOMHandler(
 
             // Do NOT cache objectId; return only ids that are stable across calls
             NodeRef(resolvedNodeId, backendNodeId ?: 0, null)
+        } catch (e: ChromeIOException) {
+            throw e
         } catch (e: Exception) {
             logger.warn("Exception resolving backend node ID {}: {}", backendNodeId, e.message)
             null
@@ -544,6 +567,8 @@ class DOMHandler(
                 )
             }
             null
+        } catch (e: ChromeIOException) {
+            throw e
         } catch (e: Exception) {
             logger.warn("Unexpected exception from domAPI?.querySelector ", e)
             null
@@ -600,6 +625,8 @@ class DOMHandler(
                 )
             }
             null
+        } catch (e: ChromeIOException) {
+            throw e
         } catch (e: Exception) {
             logger.warn("Unexpected exception from domAPI?.performSearch/getSearchResults ", e)
             null
